@@ -25,7 +25,6 @@ import { BOARD_CONTROL_PROPS, useBoardPointerDrag } from "./useBoardPointerDrag"
  * One Sub-canvas on the Board: a named, coloured area that groups the Boxes drawn in it (R3, R16).
  * It can be renamed, moved with its Boxes, resized, coloured and removed. Removing it leaves its
  * Boxes on the Board, as removing an Excalidraw frame leaves what was in it.
- *
  * It is memoised and reads only its own Sub-canvas, so a change elsewhere does not redraw it.
  */
 export const BoardSubCanvasNode = memo(function BoardSubCanvasNode(props: {

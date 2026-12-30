@@ -220,7 +220,6 @@ function BoxLocation(props: {
  * One Box on the Board. Before it is started it shows its prompt, skill, location and model and
  * can be edited and started. Once it has its chat it is that chat (R4): it shows the chat's own
  * model, location, status and numbers, live, and a click goes to the chat's page (R6).
- *
  * It is memoised and reads only its own Box, so a change to another Box does not redraw it.
  */
 export const BoardBoxNode = memo(function BoardBoxNode(props: {

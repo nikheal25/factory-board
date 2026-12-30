@@ -209,11 +209,14 @@ export function BoardCanvas(props: {
     window.addEventListener("pointerup", remember, true);
     window.addEventListener("pointerdown", pressed, true);
     window.addEventListener("keydown", typed, true);
+    // A key pressed to leave the window is not a move of focus inside the Board.
+    window.addEventListener("blur", pressed);
     return () => {
       window.removeEventListener("pointermove", remember, true);
       window.removeEventListener("pointerup", remember, true);
       window.removeEventListener("pointerdown", pressed, true);
       window.removeEventListener("keydown", typed, true);
+      window.removeEventListener("blur", pressed);
     };
   }, []);
 
