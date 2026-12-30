@@ -1,7 +1,7 @@
 # 02 The Board, its Boxes and their chats
 
 Type: task
-Status: open
+Status: claimed
 Blocked by: 01
 
 ## Outcome the owner can use when this is merged
