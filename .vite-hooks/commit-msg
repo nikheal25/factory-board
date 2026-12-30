@@ -1,0 +1,7 @@
+# Standard C1 in AGENTS.md: a commit title is a conventional commit.
+title=$(sed -n '1p' "$1")
+if ! printf '%s\n' "$title" | grep -Eq '^[a-z]+(\([a-z0-9._/-]+\))?!?: .+'; then
+  echo "commit-msg: the title is not a conventional commit: $title" >&2
+  echo "Write it like this: feat(board): a box opens its chat when clicked" >&2
+  exit 1
+fi

@@ -4,7 +4,7 @@ Label: wayfinder:map
 
 ## Destination
 
-The Board works inside this fork of T3 Code, on the `dev` branch: requirements R1 to R22 in [`spec.md`](./spec.md) are met, each proven by its ticket's "Done when" list, and built to the standards in `AGENTS.md`. Nothing is in it that the owner did not ask for.
+The Board works inside this fork of T3 Code, on the `main` branch: requirements R1 to R22 in [`spec.md`](./spec.md) are met, each proven by its ticket's "Done when" list, and built to the standards in `AGENTS.md`. Nothing is in it that the owner did not ask for.
 
 ## Notes
 
@@ -21,6 +21,8 @@ The Board works inside this fork of T3 Code, on the `dev` branch: requirements R
 ## Decisions so far
 
 <!-- one line per resolved ticket: [ticket title](link): gist -->
+
+- [01 Guardrails and quality standards](./tickets/01-guardrails-and-quality-standards.md): standards A to I are in `AGENTS.md`, two git hooks check commit titles and pushes, CI runs on GitHub's runners, and every pull request goes to `main` (no `dev` branch).
 
 ## Not yet specified
 

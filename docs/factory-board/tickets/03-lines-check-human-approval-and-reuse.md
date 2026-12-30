@@ -70,7 +70,7 @@ R8 to R12, R14, R20. Read "How R9 and R10 are applied" in `spec.md`. It is the w
 
 ## Standards
 
-`AGENTS.md`, section "Factory Board fork: read this first". All of it applies. Branch: `board/03-lines-check-human-approval-and-reuse` from `dev`. One pull request into `dev` of the fork. The agent does not merge.
+`AGENTS.md`, section "Factory Board fork: read this first". All of it applies. Branch: `board/03-lines-check-human-approval-and-reuse` from `main`. One pull request into `main` of the fork. The agent does not merge.
 
 ## Resolving
 

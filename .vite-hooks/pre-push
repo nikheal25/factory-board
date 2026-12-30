@@ -1,0 +1,18 @@
+# Standard B4 in AGENTS.md: nothing is ever pushed to upstream.
+case "$1 $2" in
+  upstream\ * | *pingdotgg/t3code*)
+    echo "pre-push: pushing to upstream (pingdotgg/t3code) is not allowed." >&2
+    exit 1
+    ;;
+esac
+
+# Standard B1: nobody pushes to main. Changes arrive by pull request.
+while read -r _local_ref _local_sha remote_ref _remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ]; then
+    echo "pre-push: pushing to main is not allowed. Open a pull request." >&2
+    exit 1
+  fi
+done
+
+# Standard C2: every commit passes the changed-files check.
+vp run check:changed

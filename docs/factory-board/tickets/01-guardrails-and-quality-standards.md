@@ -1,8 +1,12 @@
 # 01 Guardrails and quality standards
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: none
+
+## Owner's change, 30 December 2026
+
+"All tickets need to make a PR to the main branch. We will not use dev or develop branch." Where the Steps and "Done when" below say `dev`, read `main`. Step 1's direct commit on `dev` did not happen: the planning files are in this ticket's pull request.
 
 ## Question
 
@@ -32,12 +36,11 @@ No other ticket may start until this one is resolved.
 
 ### B. Branching
 
-1. `main` mirrors upstream `pingdotgg/t3code`. Nobody commits to it.
-2. `dev` is the Board's integration branch. Nobody commits to it directly, with one exception: the first commit that adds the planning files (see Steps).
-3. One ticket is one branch is one pull request. Branch from the latest `dev`, named `board/<NN>-<slug>` to match the ticket file, for example `board/02-the-board-boxes-and-chats`.
-4. Rebase the ticket branch on `dev` before opening the pull request. Never force-push `main` or `dev`.
-5. Pull requests go to `dev` of the owner's fork only. Never open a pull request against `pingdotgg/t3code`, and never push to it.
-6. Merge by squash. Delete the ticket branch after merge.
+1. `main` is the Board's integration branch. Nobody commits to it directly. There is no `dev` or `develop` branch.
+2. One ticket is one branch is one pull request. Branch from the latest `main`, named `board/<NN>-<slug>` to match the ticket file, for example `board/02-the-board-boxes-and-chats`.
+3. Bring the ticket branch up to date with `main` before opening the pull request, by merging `main` into it. Never rebase and never force-push: the owner's rule is no git command that reverts, discards, deletes or rewrites work.
+4. Pull requests go to `main` of the owner's fork only. Never open a pull request against `pingdotgg/t3code`, and never push to it.
+5. Merge by squash. Delete the ticket branch after merge.
 
 ### C. Commits
 
@@ -126,3 +129,33 @@ No other ticket may start until this one is resolved.
 ## Resolving
 
 Follow the Tracker note in `map.md`: append `## Answer` with what was done and the facts later tickets need, set `Status: resolved`, and add one line under "Decisions so far" in `map.md`.
+
+## Answer
+
+Built on `board/01-guardrails-and-quality-standards`, one pull request into `main` of the fork.
+
+**Facts later tickets need**
+
+- Pull requests go to `main`. There is no `dev` branch (owner, 30 December 2026). Standard B says so.
+- Standards A to I are in `AGENTS.md`, top section. Standard B3 says merge `main` into the ticket branch, not rebase: the owner's machine blocks rebasing ("no git command that reverts, discards, deletes or rewrites work").
+- The owner's global git hook rejects a commit that credits a coding agent (`Co-Authored-By`, "Generated with"). Model and harness go in the pull request body.
+- Hooks: `.vite-hooks/commit-msg` and `.vite-hooks/pre-push`. `vp i` enables them.
+- CI: `.github/workflows/ci.yml` runs on GitHub's own runners (`ubuntu-24.04`, `macos-latest`). Only the `runs-on` lines changed. The required job is `Check`.
+- `vp` is not installed globally on the owner's machine. Use the repository's copy: `export PATH="$PWD/node_modules/.bin:$PATH"`.
+
+**Baseline on the owner's machine, before any change** (macOS, Node 24.18.0, pnpm 12.26.0, `vp` 1.12.0 from `node_modules/.bin`)
+
+- `vp i`: passed. It warns that the repository pins Node 26.15.1.
+- `vp run check:changed`: passed.
+- `vp run dev`: the server and the web app started and the pairing page answered with HTTP 200. The resource monitor did not build (rustc 1.87.0 is too old), so dev ran without process telemetry, as `docs/operations/00_development.md` allows.
+
+**Waiting on the owner** (this session was told to run no `gh` command that changes the repository)
+
+1. Protect `main`: Settings, Branches, add a rule for `main`: require a pull request, require the status check `Check`, block force pushes, block deletion.
+2. Disable every workflow except `CI`: Actions tab, pick the workflow, "Disable workflow". They deploy, publish or need upstream secrets.
+3. Fetch-only upstream: `git remote add upstream https://github.com/pingdotgg/t3code.git`, then `git remote set-url --push upstream DISABLED`, then `gh repo set-default nikheal25/factory-board`.
+
+**Not done**
+
+- The global Vite+ install and the refusal proofs for the two hooks were not run in this session. The CI result is on the pull request.
+- No upstream test was skipped, weakened or deleted.

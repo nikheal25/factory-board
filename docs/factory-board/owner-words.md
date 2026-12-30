@@ -88,3 +88,12 @@ About the word on the arrow: "Handoff is nothing. It is just a word I used."
 - "Keep your output brief. Not verbose."
 - When asked for a status: "Tell me in 2 lines max if we are ready or not."
 - He will not read ASCII diagrams. Use rendered visuals.
+
+## 10. Branch change (30 December 2026, later the same day)
+
+These words replace "Create a dev branch and we will work on that" in section 8.
+
+- "All tickets need to make a PR to the main branch. We will not use dev or develop branch. That is it."
+- "The dev branch you had before, we will forget about it. We will just merge to master. That is all."
+- "Make sure main and dev are protected with GitHub."
+- "Also do the CI/CD improvement for this one. No useless CI. This is part of your setup as well."

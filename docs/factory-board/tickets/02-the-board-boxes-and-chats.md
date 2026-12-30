@@ -60,7 +60,7 @@ R1 to R7, R13, R15 to R19, R21. Part of R8: nothing on the Board needs a reload.
 
 ## Standards
 
-`AGENTS.md`, section "Factory Board fork: read this first". All of it applies. Branch: `board/02-the-board-boxes-and-chats` from `dev`. One pull request into `dev` of the fork. The agent does not merge.
+`AGENTS.md`, section "Factory Board fork: read this first". All of it applies. Branch: `board/02-the-board-boxes-and-chats` from `main`. One pull request into `main` of the fork. The agent does not merge.
 
 ## Resolving
 
