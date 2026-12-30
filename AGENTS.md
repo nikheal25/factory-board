@@ -1,3 +1,103 @@
+# Factory Board fork: read this first
+
+This repository is a fork of T3 Code that adds the Factory Board. It is unofficial and is not affiliated with T3 Tools, Inc.
+
+Before any work:
+
+1. Read `docs/factory-board/map.md`. It names the destination, the rules and where the tickets are.
+2. Read `docs/factory-board/owner-words.md`. It is the authority for every requirement. Nothing outside it is a requirement.
+3. Work one ticket per session from `docs/factory-board/tickets/`: the lowest-numbered one that is open, unblocked and unclaimed. Ticket 01 comes before everything.
+
+Work happens on branches cut from `main`. Never commit directly to `main`, and never push or open a pull request to `pingdotgg/t3code`.
+
+## Standards
+
+Every ticket is built to these, from the branch to the code comments.
+
+### A. Requirements discipline
+
+1. `docs/factory-board/owner-words.md` is the authority. Build only what it says. `spec.md` numbers those words as R1 to R22; cite those ids.
+2. Never add a requirement, an assumption or a rule. The owner's examples of what is forbidden: a max value, max iterations. The same goes for limits, caps, counters, timeouts as product behaviour, confirmation steps and settings nobody asked for.
+3. When the owner's words and T3 Code's native behaviour together do not determine what to build, stop. Set the ticket to `Status: blocked-on-owner`, write one question in plain words with one concrete example, and end the session. Do not guess and do not add an option to avoid deciding.
+4. The POC is a reference, not a specification. Using T3 Code's native features or doing something differently from the POC is allowed. Copying a POC invention that is not in `owner-words.md` is not.
+5. Use the terms in `spec.md` section 2 exactly, in code, comments, UI copy, commits and tickets.
+
+### B. Branching
+
+1. `main` is the Board's integration branch. Nobody commits to it directly. There is no `dev` or `develop` branch.
+2. One ticket is one branch is one pull request. Branch from the latest `main`, named `board/<NN>-<slug>` to match the ticket file, for example `board/02-the-board-boxes-and-chats`.
+3. Bring the ticket branch up to date with `main` before opening the pull request, by merging `main` into it. Never rebase and never force-push: the owner's rule is no git command that reverts, discards, deletes or rewrites work.
+4. Pull requests go to `main` of the owner's fork only. Never open a pull request against `pingdotgg/t3code`, and never push to it.
+5. Merge by squash. Delete the ticket branch after merge.
+
+### C. Commits
+
+1. Conventional commit titles in plain language, as upstream does: `feat(board): a box opens its chat when clicked`. Scope is `board` for Board work.
+2. One purpose per commit. Every commit passes `vp run check:changed`.
+3. The body says why, in a sentence or two, and ends with `Ticket: <NN>-<slug>` and the model and harness that did the work.
+4. Never commit secrets, generated files, PR-only screenshots, or anything under `~/.t3`.
+
+### D. Pull requests
+
+1. Use the repository's pull request template: Problem, Change, Surfaces, Scope, Verification.
+2. Scope links the ticket file and lists the requirement ids it implements.
+3. Surfaces: Board work targets web and desktop. For the two mobile lines write "not requested by the owner (spec.md section 4)".
+4. Verification lists every command run with its result, and walks the ticket's "Done when" list item by item. UI changes need before and after images; motion needs a short video. Upload them to the pull request; never commit them.
+5. List every dependency added: name, version, licence, size, and why nothing already in the repository does the job. Licences allowed: MIT, Apache-2.0, BSD, ISC.
+6. The agent opens the pull request and stops. It does not merge. The owner merges after the orchestrator's review.
+
+### E. Code
+
+1. Follow the upstream sections of `AGENTS.md` ("Taste", "Hit every surface", "Verifying") and `docs/internals/`, in particular `02_effect-services.md`, `10_web-ui.md` and `15_testing.md`. Where this section is stricter, this section wins.
+2. Use T3 Code's native features before writing a new mechanism (R1). A new mechanism needs a written reason in the pull request naming the native feature that was considered and why it does not fit.
+3. Keep Board code in its own files and folders. Change upstream files as little as possible, so upstream can keep being merged in. List every upstream file touched in the pull request.
+4. Non-rendering logic lives in `*.logic.ts` files and shared logic in `packages/client-runtime`, as upstream requires. Wire types go in `packages/contracts`.
+5. TypeScript stays strict. No `any`. No `@ts-ignore`, `@ts-expect-error` or lint-disable comment without a reason on the same line.
+6. No dead code, no commented-out code, no `console.log`, no `TODO` or `FIXME`. Unfinished work is a new ticket, not a comment.
+7. User-facing copy goes through the repository's i18n, as upstream requires.
+8. Every control is reachable by keyboard and has a visible focus state.
+9. Performance is a requirement of this codebase. Do not re-render the whole Board on every update, and do not send more over the websocket than the change needs. Put what you measured in the pull request.
+
+### F. Comments
+
+1. A comment says why, never what. If the code already says it, delete the comment.
+2. Every exported function, type and component in Board code has a doc comment giving its purpose and anything a caller must keep true.
+3. Where code exists because of a requirement, cite it: `// R9: the final response of a finished turn is the Box's OUTPUT.`
+4. Where code depends on a T3 Code behaviour, name it and link the source file.
+5. Comments are kept true. When code changes, the comment changes or goes in the same commit.
+
+### G. Tests and verification
+
+1. Every rule of Board behaviour has a unit test beside its logic file (`*.logic.test.ts`), named after the requirement it proves.
+2. Follow the keep bar and the no-sleep, no-polling rules in `docs/internals/15_testing.md`. Add a browser test only where that document allows one.
+3. Never skip, weaken or delete an upstream test to get to green.
+4. Before a pull request: `vp run check:changed` is green, `vp test run <the files you changed or added>` is green, and you have walked the ticket's "Done when" list in a real client started with `vp run dev`, using the free `Replay (dev)` provider unless the ticket needs a real one.
+5. Proof goes in the pull request's Verification section.
+
+### H. Safety
+
+1. Obey "Protect the running app" in the upstream part of `AGENTS.md`. In particular: `~/.t3/userdata` stays read-only and is never served from, and no process is ever killed by name, path or pattern.
+2. Never read, print or commit credentials.
+
+### I. Reporting to the owner
+
+1. Brief. Only a blocker, or the next step. Five lines at most. No account of what was done.
+2. No ASCII diagrams. Use a rendered visual if one is needed.
+
+## Git hooks
+
+The hooks live in `.vite-hooks/`. `vp i` enables them in a fresh clone.
+
+- `commit-msg` rejects a title that is not a conventional commit.
+- `pre-push` rejects a push to `main`, rejects any push to `upstream`, and runs `vp run check:changed`.
+
+## Exceptions to the upstream text
+
+- "Keep plans, research and scratch files outside the worktree" does not apply to `docs/factory-board/`.
+- "Ship user-visible changes together on web, desktop, `apps/mobile` and `apps/mobile-nitro`" does not apply to Board work, which targets web and desktop.
+
+Everything below this section is upstream T3 Code guidance. It applies unless this section or a ticket says otherwise.
+
 # T3 Code
 
 T3 Code is a minimal GUI for coding agents. A Node WebSocket server connects web, desktop, and mobile clients to provider CLIs and SDKs.

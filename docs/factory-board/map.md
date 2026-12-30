@@ -1,0 +1,40 @@
+# Map: Factory Board
+
+Label: wayfinder:map
+
+## Destination
+
+The Board works inside this fork of T3 Code, on the `main` branch: requirements R1 to R22 in [`spec.md`](./spec.md) are met, each proven by its ticket's "Done when" list, and built to the standards in `AGENTS.md`. Nothing is in it that the owner did not ask for.
+
+## Notes
+
+- **Authority.** [`owner-words.md`](./owner-words.md) holds the owner's own words. It outranks everything else here. [`spec.md`](./spec.md) numbers those words as requirements. [`poc.html`](./poc.html) is a clickable mock-up for reference only.
+- **This map carries execution.** Wayfinder plans by default. The owner has asked for the tickets here to be built, one at a time, by an agent session ("I will start Claude Code and ask it to finish the tickets one by one"). So a `task` ticket here is resolved when its outcome is built, verified and its pull request is open, not when a decision is written down.
+- **One ticket per session.** Take the lowest-numbered ticket in [`tickets/`](./tickets/) that is open, unblocked and unclaimed. Claim it before any work.
+- **Standards.** `AGENTS.md`, section "Factory Board fork: read this first". Ticket 01 puts them there and enforces them; nothing else starts before it is resolved.
+- **No invention (R22).** No new requirement, assumption or rule. When the owner's words and T3 Code's native behaviour do not determine something, set the ticket to `Status: blocked-on-owner`, ask one plain question with one example, and stop.
+- **Native first (R1).** Use T3 Code's own features before building a mechanism.
+- **Reporting to the owner.** A blocker or the next step, in five lines at most. No account of what was done. No ASCII diagrams.
+- **Tracker.** Markdown files in `docs/factory-board/tickets/`, one per ticket. Each has a `Type:` line, a `Status:` line (`open`, `claimed`, `blocked-on-owner` or `resolved`) and a `Blocked by:` line. A ticket is unblocked when every ticket it lists is `resolved`. Claim: set `Status: claimed` before any work. Resolve: append `## Answer`, set `Status: resolved`, and add one line under "Decisions so far" below.
+- **Roles.** The owner decides and merges. The orchestrator (the Claude session that wrote this map) reviews each pull request against the ticket and the standards. A Claude Code session in this folder builds one ticket.
+
+## Decisions so far
+
+<!-- one line per resolved ticket: [ticket title](link): gist -->
+
+- [01 Guardrails and quality standards](./tickets/01-guardrails-and-quality-standards.md): standards A to I are in `AGENTS.md`, two git hooks check commit titles and pushes, CI runs on GitHub's runners, and every pull request goes to `main` (no `dev` branch).
+
+## Not yet specified
+
+In scope, not sharp enough to ticket. Do not design or build any of it. It graduates into tickets when the owner specifies it.
+
+- **Subscriber.** Sub-canvases subscribe to events such as a new day or a new PR so they keep running without the owner; a sub-canvas can be run manually, by subscriber, or by cron. "This will be one of the biggest things for us." "We can look into the subscriber later as we go." T3 Code already has schedule, webhook, new-issue and new-PR triggers.
+- **"expose".** The drawing's arrow reads "subscriber, expose". "expose" is not explained.
+- **A Check decided by something other than an LLM call.** "…or something that will be used for validation." Not said which.
+- **Mobile clients.** Not mentioned by the owner.
+
+## Out of scope
+
+- **Variables in prompts** (`${}`): the owner said "that is for the future".
+- **Pi Roam, and Claude Code plugins, as hosts**: T3 Code was chosen.
+- **POC inventions** not in `owner-words.md`: its "Start" box, Run confirmation, yes/no label flipping, simulated answers, export format, layout and wording.

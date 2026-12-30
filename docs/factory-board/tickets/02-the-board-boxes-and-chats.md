@@ -1,0 +1,67 @@
+# 02 The Board, its Boxes and their chats
+
+Type: task
+Status: open
+Blocked by: 01
+
+## Outcome the owner can use when this is merged
+
+He opens the Board in this fork, draws sub-canvases, adds Boxes, starts them, watches them work live, clicks any Box to land in that exact chat, and drags chats he already has onto the Board. His scattered chats are in one place.
+
+## Requirements
+
+R1 to R7, R13, R15 to R19, R21. Part of R8: nothing on the Board needs a reload.
+
+## What is built
+
+**The Board**
+
+- A Board page in the web app and the desktop app, opened from the left sidebar and from the command palette. Nothing else in T3 Code changes.
+- One canvas that is used like Excalidraw: it can be panned and zoomed (R2).
+- Sub-canvases can be added to the canvas, named, moved and given a colour (R3, R16). Whatever can be added can be removed, as the upstream rule "Every way in needs a way out and a way to see it" requires.
+- The Board is stored the way T3 Code stores its own durable state. It survives a restart and is the same on every connected client.
+
+**Boxes**
+
+- A Box can be added to the Board, inside a sub-canvas or outside one (R7). A Box has a prompt, a skill, a location and a model (R4, R18). The prompt field takes long, multi-line text. The model is picked with T3 Code's own model picker. There is no agent or harness field.
+- Starting a Box starts a real T3 thread with that prompt, skill, location and model.
+- That chat appears in the left-hand list like any other chat. Nothing in the list is replaced (R5). The relation between the chat and the Board is shown with a T3 Code native feature.
+- Clicking a Box that has a chat goes to that exact chat's own page. It does not open at the side (R6). The owner can type there, also after the chat has finished, and the Box reflects it.
+- A Box shows, live, as much as T3 Code knows about its chat: its status in T3 Code's own words, its model, and its tokens, cost, tool uses and duration at the side of the Box (R13).
+- Several Boxes run at the same time at different locations, on different providers (R17).
+
+**Existing chats**
+
+- A chat in the left-hand list can be dragged and dropped onto the Board, onto empty canvas or into a sub-canvas (R15, R21). The drag builds on how T3 Code already drags thread rows.
+- It becomes a Box that is that same chat. Its starting message becomes the Box's prompt. Its model and location are the chat's. The chat stays in the left list; nothing is copied.
+
+**Native first (R1)**
+
+- Every T3 Code feature this ticket relies on is listed in `spec.md` section 6. Confirm each one in this fork before using it, and name its file and symbol in the pull request. Where T3 Code has nothing, as for the canvas, declare what was added as section D.5 of the standards requires.
+
+## Done when
+
+- [ ] The Board opens from the sidebar and the command palette, on web and desktop. Pan and zoom work with mouse, trackpad and keyboard.
+- [ ] A sub-canvas can be added, named, moved, coloured and removed; each change is still there after a server restart and shows on a second connected client without a reload.
+- [ ] A Box can be added, edited, started and removed. Removing a Box never removes its chat.
+- [ ] A started Box's chat is in the left list and is an ordinary T3 thread in every way.
+- [ ] Clicking the Box opens that chat's own page; a follow-up typed there, also after it finished, shows on the Box.
+- [ ] Status and numbers on the Box change while the chat works, with no reload.
+- [ ] Three Boxes at three different locations run at once. A Box works with at least two different providers, and Claude Code is one of them.
+- [ ] A finished chat and a working chat can each be dragged onto the Board. The Box's prompt is the chat's first message, exactly, and the chat is still the same thread in the left list.
+- [ ] Every control, the drag included, has a keyboard way to do it.
+- [ ] Unit tests cover the Board's and the Box's logic, named after the requirements they prove. Existing T3 Code tests are unchanged and green.
+
+## Not allowed
+
+- Lines, OUTPUT, Check, Human approval, running a sub-canvas, export or import. Those are ticket 03.
+- A separate chat view, side panel or copy of the chat inside the Board.
+- Any Box field beyond prompt, skill, location and model. Any sub-canvas property beyond name, position, size and colour.
+
+## Standards
+
+`AGENTS.md`, section "Factory Board fork: read this first". All of it applies. Branch: `board/02-the-board-boxes-and-chats` from `main`. One pull request into `main` of the fork. The agent does not merge.
+
+## Resolving
+
+Follow the Tracker note in `map.md`: set `Status: claimed` before any work; when done append `## Answer`, set `Status: resolved`, and add one line under "Decisions so far" in `map.md`. If the owner's words and T3 Code's native behaviour do not determine something, set `Status: blocked-on-owner`, write one plain question with one example, and stop.

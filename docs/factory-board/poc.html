@@ -1,0 +1,3868 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Software factory board</title>
+    <meta
+      name="claude:search"
+      content="Clickable prototype of a live board for coding-agent chats inside a T3 Code fork. Boxes are chats joined by lines; each box shows status, model, tokens, cost and its output, and the output travels along the line to the next box or back into an earlier chat. Click a box to open its chat, add boxes, checks and approvals, drag a chat onto the board, and export, import or reuse a sub-canvas at another folder. Light theme, canvas with pan and zoom, also called an agent canvas or agent factory board."
+    />
+    <style>
+      /* Plan: T3 Code light chrome (zinc neutrals, blue primary). Left: thread sidebar. Right: pannable board of tinted sub-canvases holding agent boxes; chat page replaces the board on click. */
+      :root {
+        color-scheme: light;
+        --bg: #fcfcfc;
+        --fg: #18181b;
+        --card: #fff;
+        --muted: #fafafa;
+        --mfg: #71717a;
+        --accent: #f4f4f5;
+        --border: #e4e4e7;
+        --border2: #d4d4d8;
+        --primary: #2552d0;
+        --primary: oklch(0.488 0.217 264);
+        --ok: #10b981;
+        --okfg: #047857;
+        --warn: #f59e0b;
+        --warnfg: #b45309;
+        --err: #ef4444;
+        --errfg: #b91c1c;
+        --yel: #fdf8e1;
+        --yelb: #e3d083;
+        --pink: #fceef0;
+        --pinkb: #e3adb5;
+        --sans:
+          -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif;
+        --mono:
+          ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+      }
+      body {
+        background: var(--bg);
+        color: var(--fg);
+        font: 13px/1.45 var(--sans);
+        overflow: hidden;
+        -webkit-font-smoothing: antialiased;
+      }
+      button,
+      input,
+      select,
+      textarea {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        cursor: pointer;
+      }
+      .mono {
+        font-family: var(--mono);
+        font-size: 11px;
+      }
+      :focus-visible {
+        outline: 2px solid var(--primary);
+        outline-offset: 1px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <style>
+      #app {
+        display: flex;
+        height: 100%;
+      }
+      #side {
+        width: 256px;
+        flex: none;
+        border-right: 1px solid var(--border);
+        background: var(--muted);
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+      }
+      .sbrand {
+        height: 52px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0 14px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+      }
+      .sbrand small {
+        font-weight: 500;
+        color: var(--mfg);
+        border: 1px solid var(--border);
+        border-radius: 5px;
+        padding: 0 5px;
+        font-size: 10px;
+      }
+      .snav {
+        padding: 0 8px 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .srow {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        border: 0;
+        background: none;
+        text-align: left;
+        padding: 6px 10px;
+        border-radius: 8px;
+        min-height: 30px;
+      }
+      .srow {
+        cursor: pointer;
+      }
+      .srow:hover {
+        background: var(--accent);
+      }
+      .srow.on {
+        background: #e9e9ec;
+        font-weight: 600;
+      }
+      .srow svg {
+        flex: none;
+        color: var(--mfg);
+      }
+      .srow .cnt {
+        margin-left: auto;
+        font-size: 11px;
+        color: var(--mfg);
+        font-variant-numeric: tabular-nums;
+      }
+      .sscroll {
+        flex: 1;
+        overflow: auto;
+        padding: 4px 8px 16px;
+      }
+      .sgroup {
+        margin-top: 12px;
+      }
+      .sgh {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 4px 10px;
+        font-size: 11px;
+        color: var(--mfg);
+        font-weight: 600;
+      }
+      .sgh i {
+        width: 9px;
+        height: 9px;
+        border-radius: 3px;
+        border: 1px solid var(--border2);
+        background: #fff;
+        flex: none;
+      }
+      .sgh i.yellow {
+        background: var(--yel);
+        border-color: var(--yelb);
+      }
+      .sgh i.pink {
+        background: var(--pink);
+        border-color: var(--pinkb);
+      }
+      .sgh i.blue {
+        background: #eef4fd;
+        border-color: #a9c4ee;
+      }
+      .sgh i.green {
+        background: #ecf8f0;
+        border-color: #a5d6ba;
+      }
+      .sgh i.purple {
+        background: #f4f0fc;
+        border-color: #c8b8ea;
+      }
+      .srow[draggable="true"] {
+        cursor: grab;
+      }
+      .sgh span {
+        margin-left: auto;
+        font-weight: 400;
+        font-family: var(--mono);
+        font-size: 10px;
+      }
+      .st {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .st .tt {
+        flex: 1;
+        min-width: 0;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        flex: none;
+        background: var(--border2);
+      }
+      .dot.running {
+        background: var(--primary);
+        animation: pulse 1.6s infinite;
+      }
+      .dot.done {
+        background: var(--ok);
+      }
+      .dot.failed {
+        background: var(--err);
+      }
+      @keyframes pulse {
+        50% {
+          opacity: 0.35;
+        }
+      }
+      .sempty {
+        padding: 4px 10px;
+        color: var(--mfg);
+        font-size: 11px;
+      }
+      #main {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+      }
+      .view {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+      }
+      .top {
+        height: 52px;
+        flex: none;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 0 14px;
+        border-bottom: 1px solid var(--border);
+        background: var(--bg);
+      }
+      .top h1 {
+        font-size: 14px;
+        margin: 0;
+        font-weight: 600;
+      }
+      .btn {
+        border: 1px solid var(--border);
+        background: var(--card);
+        border-radius: 8px;
+        padding: 5px 10px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        white-space: nowrap;
+        box-shadow: 0 1px 2px rgb(0 0 0/4%);
+      }
+      .btn:hover {
+        background: var(--accent);
+      }
+      .btn.pri {
+        background: var(--primary);
+        border-color: var(--primary);
+        color: #fff;
+      }
+      .btn.pri:hover {
+        filter: brightness(1.08);
+      }
+      .btn.sm {
+        padding: 2px 8px;
+        font-size: 12px;
+        border-radius: 7px;
+      }
+      .ib {
+        border: 0;
+        background: none;
+        border-radius: 6px;
+        width: 24px;
+        height: 24px;
+        display: inline-grid;
+        place-items: center;
+        color: var(--mfg);
+        flex: none;
+        padding: 0;
+      }
+      .ib:hover {
+        background: var(--accent);
+        color: var(--fg);
+      }
+      .menu {
+        display: none;
+      }
+      .tot {
+        display: flex;
+        gap: 6px;
+        margin-left: 6px;
+        flex-wrap: nowrap;
+        overflow: hidden;
+      }
+      .tag {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        border: 1px solid var(--border);
+        background: var(--card);
+        border-radius: 999px;
+        padding: 2px 9px;
+        font-size: 12px;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+      }
+      .tag.need {
+        border-color: #f3d9a4;
+        background: #fffaf0;
+        color: var(--warnfg);
+      }
+      .tag.sample {
+        color: var(--mfg);
+        border-style: dashed;
+      }
+      .grow {
+        flex: 1;
+      }
+      @media (max-width: 900px) {
+        #side {
+          position: fixed;
+          inset: 0 auto 0 0;
+          z-index: 40;
+          transform: translateX(-100%);
+        }
+        #side.open {
+          transform: none;
+          box-shadow: 0 0 40px rgb(0 0 0/18%);
+        }
+        .menu {
+          display: inline-grid;
+        }
+        .opt {
+          display: none !important;
+        }
+      }
+      @media (max-width: 1200px) {
+        .opt3 {
+          display: none !important;
+        }
+      }
+      @media (max-width: 560px) {
+        .top {
+          gap: 6px;
+          padding: 0 10px;
+        }
+        .top h1,
+        .opt2,
+        .cmid {
+          display: none;
+        }
+      }
+    </style>
+    <div id="app">
+      <aside id="side" aria-label="Chats">
+        <div class="sbrand">T3 Code <small>fork</small></div>
+        <div class="snav">
+          <button class="srow" id="navBoard" data-act="toBoard">
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.4"
+            >
+              <rect x="1.5" y="2" width="6" height="5" rx="1.2" />
+              <rect x="8.5" y="9" width="6" height="5" rx="1.2" />
+              <path d="M7.5 4.5h3a1.5 1.5 0 0 1 1.5 1.5v3" /></svg
+            >Board<span class="cnt" id="navCnt"></span>
+          </button>
+          <button class="srow" data-act="newThread">
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.4"
+            >
+              <path d="M8 3v10M3 8h10" /></svg
+            >New thread
+          </button>
+        </div>
+        <div class="sscroll" id="threads"></div>
+      </aside>
+      <main id="main">
+        <style>
+          #board {
+            position: relative;
+            flex: 1;
+            overflow: hidden;
+            background: #f7f7f8;
+            background-image: radial-gradient(#d9d9de 1px, transparent 1px);
+            background-size: 22px 22px;
+            cursor: grab;
+            touch-action: none;
+            user-select: none;
+          }
+          #board.panning {
+            cursor: grabbing;
+          }
+          #board input,
+          #board textarea {
+            user-select: text;
+            -webkit-user-select: text;
+          }
+          #world {
+            position: absolute;
+            left: 0;
+            top: 0;
+            transform-origin: 0 0;
+          }
+          #edges {
+            position: absolute;
+            left: 0;
+            top: 0;
+            width: 1px;
+            height: 1px;
+            overflow: visible;
+            pointer-events: none;
+          }
+          #edges path.e {
+            fill: none;
+            stroke: #a1a1aa;
+            stroke-width: 1.6;
+          }
+          #edges path.e.taken {
+            stroke: var(--primary);
+          }
+          #edges path.e.sel {
+            stroke-width: 2.6;
+          }
+          #edges path.e.back {
+            stroke-dasharray: 7 4;
+          }
+          #edges path.hit {
+            fill: none;
+            stroke: transparent;
+            stroke-width: 14;
+            pointer-events: stroke;
+            cursor: pointer;
+          }
+          #edges path.tmp {
+            fill: none;
+            stroke: var(--primary);
+            stroke-width: 1.6;
+            stroke-dasharray: 5 4;
+          }
+          .elab {
+            position: absolute;
+            transform: translate(-50%, -50%);
+            background: #fff;
+            border: 1px solid var(--border);
+            border-radius: 999px;
+            padding: 0 7px;
+            font-size: 11px;
+            color: var(--mfg);
+          }
+          .elab.taken {
+            color: var(--primary);
+            border-color: #bccbf5;
+          }
+          .edel {
+            position: absolute;
+            transform: translate(-50%, -50%);
+            width: 20px;
+            height: 20px;
+            border-radius: 50%;
+            border: 1px solid var(--border2);
+            background: #fff;
+            display: grid;
+            place-items: center;
+            padding: 0;
+            font-size: 13px;
+            line-height: 1;
+            color: var(--errfg);
+          }
+          .frame {
+            position: absolute;
+            border: 1.5px solid var(--yelb);
+            background: var(--yel);
+            border-radius: 14px;
+          }
+          .frame.pink {
+            border-color: var(--pinkb);
+            background: var(--pink);
+          }
+          .frame.plain {
+            border-color: var(--border2);
+            background: #fff;
+          }
+          .frame.blue {
+            border-color: #a9c4ee;
+            background: #eef4fd;
+          }
+          .frame.green {
+            border-color: #a5d6ba;
+            background: #ecf8f0;
+          }
+          .frame.purple {
+            border-color: #c8b8ea;
+            background: #f4f0fc;
+          }
+          #board.dropping {
+            outline: 2px dashed var(--primary);
+            outline-offset: -6px;
+          }
+          .fhead {
+            display: flex;
+            align-items: baseline;
+            flex-wrap: wrap;
+            gap: 2px 6px;
+            padding: 8px 8px 0 12px;
+            cursor: move;
+          }
+          .fhead .ib {
+            align-self: center;
+          }
+          .fhead input {
+            border: 1px solid transparent;
+            background: transparent;
+            border-radius: 6px;
+            padding: 2px 5px;
+            min-width: 0;
+          }
+          .fhead input:hover,
+          .fhead input:focus {
+            border-color: var(--border2);
+            background: #fff;
+          }
+          .ftitle {
+            font-weight: 650;
+            font-size: 14px;
+            flex: none;
+          }
+          .floc {
+            font-family: var(--mono);
+            font-size: 11px;
+            flex: none;
+            color: #52525b;
+          }
+          .fstat {
+            font-size: 11px;
+            color: #52525b;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            flex-basis: 100%;
+            padding-left: 6px;
+            font-variant-numeric: tabular-nums;
+          }
+          .fres {
+            position: absolute;
+            right: 2px;
+            bottom: 2px;
+            width: 16px;
+            height: 16px;
+            cursor: nwse-resize;
+            border-right: 2px solid rgb(0 0 0/22%);
+            border-bottom: 2px solid rgb(0 0 0/22%);
+            border-radius: 0 0 9px 0;
+          }
+          .fentry {
+            position: absolute;
+            left: -150px;
+            top: -26px;
+            width: 160px;
+            height: 56px;
+            pointer-events: none;
+          }
+          .fentry span {
+            position: absolute;
+            left: 28px;
+            top: 5px;
+            font-size: 11px;
+            color: #52525b;
+            white-space: nowrap;
+          }
+          .node {
+            position: absolute;
+            cursor: pointer;
+          }
+          .node.agent {
+            display: flex;
+            background: var(--card);
+            border: 1px solid var(--border2);
+            border-radius: 12px;
+            box-shadow:
+              0 1px 2px rgb(0 0 0/5%),
+              0 4px 12px -6px rgb(0 0 0/10%);
+            overflow: visible;
+          }
+          .node.agent::before {
+            content: "";
+            position: absolute;
+            left: -1px;
+            top: 10px;
+            bottom: 10px;
+            width: 3px;
+            border-radius: 3px;
+            background: var(--border2);
+          }
+          .node.agent.st-working {
+            border-color: #9fb4f0;
+          }
+          .node.agent.st-working::before {
+            background: var(--primary);
+            animation: pulse 1.6s infinite;
+          }
+          .node.agent.st-completed::before {
+            background: var(--ok);
+          }
+          .node.agent.st-draft {
+            border-style: dashed;
+            background: #fffffc;
+          }
+          .node.agent.blocked,
+          .node.agent.st-paused {
+            border-color: var(--warn);
+            border-style: solid;
+            box-shadow: 0 0 0 3px rgb(245 158 11/18%);
+          }
+          .node.agent.blocked::before,
+          .node.agent.st-paused::before {
+            background: var(--warn);
+          }
+          .node:hover {
+            box-shadow: 0 0 0 3px rgb(37 82 208/14%);
+          }
+          .node.flash {
+            animation: flash 1.4s 1;
+          }
+          @keyframes flash {
+            0%,
+            60% {
+              box-shadow: 0 0 0 5px rgb(37 82 208/45%);
+            }
+          }
+          .nb {
+            flex: 1;
+            min-width: 0;
+            padding: 9px 10px 8px 13px;
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+          }
+          .nrow {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+          }
+          .pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            border-radius: 999px;
+            padding: 1px 8px;
+            font-size: 11px;
+            font-weight: 600;
+            background: var(--accent);
+            color: #52525b;
+            white-space: nowrap;
+          }
+          .pill.running {
+            background: #e8edfc;
+            color: var(--primary);
+          }
+          .pill.done {
+            background: #e3f6ee;
+            color: var(--okfg);
+          }
+          .pill.failed {
+            background: #fde8e8;
+            color: var(--errfg);
+          }
+          .pill.needs {
+            background: #fff3d6;
+            color: var(--warnfg);
+          }
+          .chip {
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            padding: 0 6px;
+            font-size: 11px;
+            color: #3f3f46;
+            white-space: nowrap;
+            background: #fff;
+          }
+          .nb {
+            position: relative;
+          }
+          .nrow .ib {
+            position: absolute;
+            right: 5px;
+            top: 7px;
+            opacity: 0;
+            background: #fff;
+            box-shadow: 0 0 0 1px var(--border);
+          }
+          .nrow .pill {
+            flex: none;
+          }
+          .nrow .chip {
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            flex: 0 1 auto;
+          }
+          .nrow .tc {
+            flex: none;
+          }
+          .node:hover .nrow .ib,
+          .node:focus-within .nrow .ib {
+            opacity: 1;
+          }
+          .np {
+            font-size: 13.5px;
+            font-weight: 600;
+            line-height: 1.3;
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+          }
+          .npr {
+            font-size: 12px;
+            color: #52525b;
+            line-height: 1.3;
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+          }
+          .tc {
+            color: var(--primary);
+            border-color: #bccbf5;
+          }
+          .lk {
+            border: 0;
+            background: none;
+            color: var(--primary);
+            padding: 0;
+            font-size: 11px;
+            font-weight: 600;
+            text-decoration: underline;
+          }
+          .st-draft .np {
+            color: var(--mfg);
+            font-weight: 450;
+          }
+          .nbot {
+            margin-top: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            min-width: 0;
+          }
+          .nm {
+            color: #52525b;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+          }
+          .nm.sk {
+            color: var(--primary);
+          }
+          .na {
+            font-size: 11px;
+            color: var(--mfg);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+          }
+          .na b {
+            font-size: 9.5px;
+            letter-spacing: 0.04em;
+            color: var(--okfg);
+            border: 1px solid #bfe6d5;
+            background: #e9f8f1;
+            border-radius: 4px;
+            padding: 0 4px;
+            margin-right: 2px;
+          }
+          .ns {
+            width: 98px;
+            flex: none;
+            border-left: 1px solid var(--border);
+            background: var(--muted);
+            border-radius: 0 11px 11px 0;
+            padding: 4px 9px;
+            display: flex;
+            flex-direction: column;
+            font-variant-numeric: tabular-nums;
+          }
+          .sb {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            line-height: 1.2;
+            min-height: 0;
+          }
+          .sb + .sb {
+            border-top: 1px solid var(--border);
+          }
+          .sb i {
+            font-style: normal;
+            font-size: 10.5px;
+            color: var(--mfg);
+          }
+          .sb b {
+            font-size: 12.5px;
+            font-weight: 650;
+            white-space: nowrap;
+          }
+          .sb small {
+            font-weight: 400;
+            color: var(--mfg);
+            font-size: 10.5px;
+          }
+          .bar {
+            display: block;
+            height: 3px;
+            border-radius: 2px;
+            background: var(--border);
+            margin-top: 3px;
+            overflow: hidden;
+          }
+          .bar span {
+            display: block;
+            height: 100%;
+            background: var(--primary);
+            width: 0;
+          }
+          .hd {
+            position: absolute;
+            right: -7px;
+            top: 50%;
+            margin-top: -7px;
+            width: 14px;
+            height: 14px;
+            border-radius: 50%;
+            background: #fff;
+            border: 2px solid var(--primary);
+            cursor: crosshair;
+            opacity: 0;
+          }
+          .node:hover .hd,
+          .node:focus-within .hd {
+            opacity: 1;
+          }
+          .node.decision {
+            display: grid;
+            place-items: center;
+            text-align: center;
+          }
+          .dia {
+            position: absolute;
+            inset: 16px;
+            transform: rotate(45deg);
+            background: #fff;
+            border: 1.5px solid var(--border2);
+            border-radius: 8px;
+            box-shadow: 0 1px 2px rgb(0 0 0/6%);
+          }
+          .node.decision.st-yes .dia,
+          .node.decision.st-no .dia {
+            border-color: #9fb4f0;
+          }
+          .node.decision.st-checking .dia {
+            border-color: var(--primary);
+            animation: pulse 1.2s infinite;
+          }
+          .dl {
+            position: relative;
+            font-size: 12px;
+            font-weight: 600;
+            line-height: 1.2;
+            max-width: 74px;
+          }
+          .dl small {
+            display: block;
+            font-weight: 600;
+            color: var(--primary);
+            font-size: 11px;
+          }
+          .node.human {
+            background: #fffdf5;
+            border: 1px solid #ead9a8;
+            border-radius: 12px;
+            padding: 9px 11px;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            box-shadow: 0 1px 2px rgb(0 0 0/5%);
+          }
+          .node.human.st-needs {
+            border-color: var(--warn);
+            box-shadow: 0 0 0 3px rgb(245 158 11/18%);
+          }
+          .hl {
+            font-weight: 550;
+            line-height: 1.3;
+          }
+          .hrow {
+            display: flex;
+            gap: 6px;
+            align-items: center;
+          }
+          .hrow .ib {
+            opacity: 0;
+          }
+          .node:hover .hrow .ib,
+          .node:focus-within .hrow .ib {
+            opacity: 1;
+          }
+          .node.start {
+            background: #fff;
+            border: 1px solid var(--border2);
+            border-radius: 999px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 0 10px 0 12px;
+          }
+          .node.start svg {
+            flex: none;
+            color: var(--mfg);
+          }
+          .stx {
+            flex: 1;
+            min-width: 0;
+            line-height: 1.2;
+          }
+          .stx b {
+            display: block;
+            font-size: 12px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+          }
+          .stx i {
+            display: block;
+            font-style: normal;
+            font-size: 10.5px;
+            color: var(--mfg);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+          }
+          #zoom {
+            position: absolute;
+            right: 12px;
+            bottom: 12px;
+            display: flex;
+            gap: 4px;
+            align-items: center;
+            background: #fff;
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 3px;
+            box-shadow: 0 2px 8px rgb(0 0 0/8%);
+          }
+          #zoom span {
+            min-width: 40px;
+            text-align: center;
+            font-size: 12px;
+            font-variant-numeric: tabular-nums;
+          }
+          #legend {
+            position: absolute;
+            left: 12px;
+            bottom: 12px;
+            background: #fff;
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 8px 10px;
+            box-shadow: 0 2px 8px rgb(0 0 0/8%);
+            font-size: 11px;
+            max-width: min(560px, calc(100% - 190px));
+          }
+          #legend summary {
+            cursor: pointer;
+            font-weight: 600;
+          }
+          #legend ul {
+            list-style: none;
+            margin: 6px 0 0;
+            padding: 0;
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 4px 16px;
+          }
+          #legend li {
+            display: flex;
+            gap: 6px;
+            align-items: baseline;
+            color: #3f3f46;
+          }
+          #legend b {
+            white-space: nowrap;
+          }
+          #pop,
+          #addMenu {
+            position: absolute;
+            z-index: 20;
+            background: #fff;
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            box-shadow:
+              0 12px 32px -8px rgb(0 0 0/22%),
+              0 2px 6px rgb(0 0 0/8%);
+            cursor: default;
+          }
+          #pop {
+            width: 308px;
+            padding: 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+          }
+          #pop h2 {
+            margin: 0;
+            font-size: 13px;
+          }
+          #pop label {
+            font-size: 11px;
+            color: var(--mfg);
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+          }
+          #pop input,
+          #pop select,
+          #pop textarea {
+            border: 1px solid var(--border2);
+            border-radius: 7px;
+            padding: 5px 7px;
+            background: #fff;
+            width: 100%;
+          }
+          #pop textarea {
+            resize: vertical;
+            min-height: 62px;
+          }
+          .prow {
+            display: flex;
+            gap: 6px;
+            align-items: center;
+          }
+          .prow .grow {
+            flex: 1;
+          }
+          .pnote {
+            font-size: 11px;
+            color: var(--mfg);
+            margin: 0;
+          }
+          .btn.dang {
+            color: var(--errfg);
+          }
+          #pop.wide {
+            width: min(450px, calc(100% - 16px));
+          }
+          #pop textarea.code {
+            font-family: var(--mono);
+            font-size: 11px;
+            min-height: 200px;
+            white-space: pre;
+            overflow: auto;
+          }
+          .perr {
+            color: var(--errfg);
+            font-size: 11px;
+            margin: 0;
+          }
+          .sw {
+            display: flex;
+            gap: 6px;
+          }
+          .sw button {
+            width: 24px;
+            height: 24px;
+            border-radius: 7px;
+            border: 1.5px solid var(--border2);
+            padding: 0;
+          }
+          .sw button.on {
+            outline: 2px solid var(--primary);
+            outline-offset: 1px;
+          }
+          .mi {
+            border: 0;
+            background: none;
+            text-align: left;
+            padding: 6px 8px;
+            border-radius: 7px;
+            width: 100%;
+          }
+          .mi:hover {
+            background: var(--accent);
+          }
+          .mi.dang {
+            color: var(--errfg);
+          }
+          #addMenu {
+            padding: 5px;
+            display: flex;
+            flex-direction: column;
+            min-width: 236px;
+          }
+          #addMenu button {
+            border: 0;
+            background: none;
+            text-align: left;
+            padding: 6px 9px;
+            border-radius: 7px;
+            display: flex;
+            flex-direction: column;
+          }
+          #addMenu button:hover {
+            background: var(--accent);
+          }
+          #addMenu small {
+            color: var(--mfg);
+            font-size: 11px;
+          }
+          #toast {
+            position: fixed;
+            left: 50%;
+            bottom: 20px;
+            transform: translateX(-50%);
+            background: #18181b;
+            color: #fff;
+            border-radius: 9px;
+            padding: 8px 13px;
+            font-size: 12px;
+            z-index: 60;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.2s;
+            max-width: 90vw;
+          }
+          #toast.on {
+            opacity: 1;
+          }
+          @media (max-width: 560px) {
+            #legend {
+              max-width: calc(100% - 24px);
+              bottom: 56px;
+              max-height: 55%;
+              overflow: auto;
+            }
+            #legend ul {
+              grid-template-columns: 1fr;
+            }
+          }
+        </style>
+        <section class="view" id="vBoard">
+          <header class="top">
+            <button class="ib menu" data-act="side" aria-label="Show chats">
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+              >
+                <path d="M2 4h12M2 8h12M2 12h12" />
+              </svg>
+            </button>
+            <h1>Board</h1>
+            <div class="tot" id="totals"></div>
+            <span class="grow"></span>
+            <span
+              class="tag sample opt3"
+              title="Chats, numbers and timings on this page are simulated"
+              >Sample data</span
+            >
+            <button class="btn opt2" data-act="import" title="Bring in an exported sub-canvas">
+              Import
+            </button>
+            <button class="btn" data-act="addSub">
+              <span>+ Sub<span class="opt2">-canvas</span></span>
+            </button>
+            <button class="btn pri" data-act="addMenu" id="addBtn">+ Add</button>
+          </header>
+          <div id="board">
+            <div id="world">
+              <div id="frames"></div>
+              <svg id="edges" aria-hidden="true">
+                <defs>
+                  <marker
+                    id="ah"
+                    viewBox="0 0 10 10"
+                    refX="9"
+                    refY="5"
+                    markerWidth="7"
+                    markerHeight="7"
+                    orient="auto-start-reverse"
+                  >
+                    <path d="M0 0L10 5L0 10z" fill="#a1a1aa" />
+                  </marker>
+                  <marker
+                    id="ahp"
+                    viewBox="0 0 10 10"
+                    refX="9"
+                    refY="5"
+                    markerWidth="7"
+                    markerHeight="7"
+                    orient="auto-start-reverse"
+                  >
+                    <path d="M0 0L10 5L0 10z" fill="#2552d0" />
+                  </marker>
+                </defs>
+                <g id="eg"></g>
+              </svg>
+              <div id="elabs"></div>
+              <div id="nodes"></div>
+            </div>
+            <details id="legend">
+              <summary>What is on the board</summary>
+              <ul>
+                <li><b>Box</b> One chat: name, prompt, skill, location, model.</li>
+                <li><b>OUTPUT</b> The final response of a box. It travels along the line.</li>
+                <li><b>Line</b> Sends the OUTPUT to the next box as its input.</li>
+                <li><b>Line back</b> (dashed) Sends it into the earlier box's same chat.</li>
+                <li><b>Check</b> An LLM call or a command answers yes or no.</li>
+                <li><b>Human approval</b> Waits until you approve.</li>
+                <li><b>Start</b> Daily time, bot message, or manual.</li>
+                <li><b>Sub-canvas</b> Colour, export, import, use at another location.</li>
+                <li><b>Empty box</b> Placed, not set up yet.</li>
+                <li><b>subscriber, expose</b> From your drawing. Not defined yet.</li>
+              </ul>
+            </details>
+            <div id="zoom">
+              <button class="ib" data-act="zout" aria-label="Zoom out">−</button
+              ><span id="zpct">100%</span
+              ><button class="ib" data-act="zin" aria-label="Zoom in">+</button
+              ><button class="btn sm" data-act="fit">Fit</button>
+            </div>
+            <div id="addMenu" hidden>
+              <button data-add="agent">
+                <b>Box</b><small>A new chat you set up and start here</small>
+              </button>
+              <button data-add="start">
+                <b>Start</b><small>Daily time, bot message, or manual</small>
+              </button>
+              <button data-add="decision">
+                <b>Check</b><small>An LLM call or a command answers yes or no</small>
+              </button>
+              <button data-add="human">
+                <b>Human approval</b><small>Waits until you approve</small>
+              </button>
+              <button data-add="import">
+                <b>Import sub-canvas</b><small>Bring in an exported sub-canvas</small>
+              </button>
+            </div>
+            <div id="pop" hidden></div>
+          </div>
+        </section>
+
+        <style>
+          .crumb {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            min-width: 0;
+            flex: 1;
+            overflow: hidden;
+          }
+          .crumb button {
+            border: 0;
+            background: none;
+            padding: 2px 5px;
+            border-radius: 6px;
+            color: var(--mfg);
+            white-space: nowrap;
+          }
+          .crumb button:hover {
+            background: var(--accent);
+            color: var(--fg);
+          }
+          .crumb b {
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            font-weight: 600;
+          }
+          .crumb i {
+            color: var(--border2);
+            font-style: normal;
+          }
+          .cst {
+            display: flex;
+            gap: 6px;
+            align-items: center;
+            flex: none;
+          }
+          .cscroll {
+            flex: 1;
+            overflow: auto;
+            padding: 20px 20px 8px;
+          }
+          .ccol {
+            max-width: 46rem;
+            margin: 0 auto;
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+          }
+          .msys {
+            align-self: center;
+            font-size: 11px;
+            color: var(--mfg);
+            border: 1px dashed var(--border2);
+            border-radius: 999px;
+            padding: 2px 10px;
+            text-align: center;
+          }
+          .mu {
+            align-self: flex-end;
+            max-width: 80%;
+            background: var(--accent);
+            border-radius: 14px 14px 4px 14px;
+            padding: 8px 12px;
+            white-space: pre-wrap;
+            font-size: 14px;
+          }
+          .mu.line {
+            background: #eef2fd;
+            border: 1px solid #cdd8f6;
+          }
+          .mfrom {
+            display: block;
+            font-size: 11px;
+            color: var(--primary);
+            font-weight: 600;
+            margin-bottom: 2px;
+          }
+          .minput {
+            display: block;
+            margin-top: 8px;
+            padding: 6px 9px;
+            border-left: 3px solid var(--border2);
+            background: #fff;
+            border-radius: 4px;
+            font-size: 13px;
+          }
+          .minput b {
+            display: block;
+            font-size: 11px;
+            color: var(--mfg);
+            font-weight: 600;
+          }
+          .mout {
+            margin-top: 7px;
+            font-size: 11px;
+            color: var(--mfg);
+          }
+          .mout b {
+            color: var(--okfg);
+            border: 1px solid #bfe6d5;
+            background: #e9f8f1;
+            border-radius: 5px;
+            padding: 0 5px;
+            margin-right: 6px;
+            font-size: 10.5px;
+            letter-spacing: 0.03em;
+          }
+          .ma {
+            font-size: 14px;
+            line-height: 1.55;
+          }
+          .mlog {
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            background: #fff;
+            padding: 6px 10px;
+            margin-bottom: 8px;
+            font-family: var(--mono);
+            font-size: 11.5px;
+            color: #52525b;
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+          }
+          .mlog span::before {
+            content: "✓ ";
+            color: var(--ok);
+          }
+          .mlive {
+            display: inline-flex;
+            gap: 6px;
+            align-items: center;
+            color: var(--primary);
+            font-size: 12px;
+          }
+          .mfail {
+            color: var(--errfg);
+          }
+          .composer {
+            flex: none;
+            padding: 8px 20px 16px;
+          }
+          .cbox {
+            max-width: 46rem;
+            margin: 0 auto;
+            border: 1px solid var(--border2);
+            border-radius: 14px;
+            background: #fff;
+            box-shadow: 0 1px 2px rgb(0 0 0/5%);
+            padding: 10px 10px 8px 12px;
+          }
+          .cbox textarea {
+            width: 100%;
+            border: 0;
+            outline: 0;
+            resize: none;
+            background: transparent;
+            font-size: 14px;
+            min-height: 44px;
+          }
+          .cbox:focus-within {
+            border-color: var(--primary);
+          }
+          .crow {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            flex-wrap: wrap;
+          }
+          .crow select,
+          .crow input {
+            border: 1px solid var(--border2);
+            border-radius: 7px;
+            padding: 2px 6px;
+            background: #fff;
+            font-size: 12px;
+          }
+          .crow input {
+            font-family: var(--mono);
+            width: 190px;
+          }
+        </style>
+        <section class="view" id="vChat" hidden>
+          <header class="top">
+            <button class="ib menu" data-act="side" aria-label="Show chats">
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+              >
+                <path d="M2 4h12M2 8h12M2 12h12" />
+              </svg>
+            </button>
+            <nav class="crumb" id="crumb" aria-label="Where this chat sits"></nav>
+            <div class="cst" id="cst"></div>
+          </header>
+          <div class="cscroll" id="cscroll"><div class="ccol" id="timeline"></div></div>
+          <footer class="composer">
+            <div class="cbox">
+              <textarea
+                id="msg"
+                rows="2"
+                aria-label="Message to this agent"
+                placeholder="Type a follow-up for this agent"
+              ></textarea>
+              <div class="crow" id="crow"></div>
+            </div>
+          </footer>
+        </section>
+      </main>
+    </div>
+    <div id="toast" role="status"></div>
+
+    <script>
+      const $ = (s, r = document) => r.querySelector(s);
+      const esc = (s) =>
+        String(s ?? "").replace(
+          /[&<>"]/g,
+          (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c],
+        );
+      const rand = (n) => Math.floor(Math.random() * n);
+      const SIZE = { agent: [300, 176], decision: [112, 112], human: [216, 100], start: [200, 62] };
+      /* T3 Code picks a model; the provider (Claude, Codex) is how that model is reached. */
+      const MODELS = [
+        ["", "Project default", ""],
+        ["claude/opus-5.6", "Opus 5.6", "Claude"],
+        ["claude/sonnet-5.6", "Sonnet 5.6", "Claude"],
+        ["claude/haiku-5.5", "Haiku 5.5", "Claude"],
+        ["codex/gpt-6.2-sol", "GPT-6.2 Sol", "Codex"],
+      ];
+      const modelOf = (id) => MODELS.find((m) => m[0] === id) || MODELS[0];
+      const modelOpts = (sel) =>
+        `<option value=""${sel ? "" : " selected"}>Project default</option>` +
+        ["Claude", "Codex"]
+          .map(
+            (p) =>
+              `<optgroup label="${p}">${MODELS.filter((m) => m[2] === p)
+                .map(
+                  (m) =>
+                    `<option value="${m[0]}"${m[0] === sel ? " selected" : ""}>${m[1]}</option>`,
+                )
+                .join("")}</optgroup>`,
+          )
+          .join("");
+      const TINTS = ["yellow", "pink", "blue", "green", "purple", "plain"];
+      const SKILLS = [
+        "$grill-me",
+        "$prototype",
+        "$understand-repo",
+        "$dependabot-check",
+        "$fix-and-pr",
+        "$validate",
+        "$open-pr",
+        "$setup-git",
+        "$ci-cd",
+      ];
+      const ACTS = ["Read the repository", "Planned the change", "Edited files", "Ran the checks"];
+      const FOLLOW = ["Read the message", "Made the change", "Ran the checks"];
+      const PEN =
+        '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M11 2.5l2.5 2.5L6 12.5 3 13l.5-3z"/></svg>';
+      const CLOCK =
+        '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg>';
+      const fmtTok = (n) => (n >= 1000 ? (n / 1000).toFixed(n % 1000 ? 1 : 0) + "k" : String(n));
+      const fmtTime = (s) =>
+        String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
+      const fmtCost = (c) => "$" + c.toFixed(2);
+      const title = (n) =>
+        n.type === "agent"
+          ? n.name || (n.prompt || (n.off ? "New thread" : "New box")).split("\n")[0]
+          : n.type === "decision"
+            ? "Check: " + n.label
+            : n.type === "human"
+              ? "Human approval: " + n.label
+              : "Start";
+
+      function mk(o) {
+        return Object.assign(
+          {
+            type: "agent",
+            frame: null,
+            x: 0,
+            y: 0,
+            name: "",
+            prompt: "",
+            skill: "",
+            loc: "",
+            model: "",
+            status: "ready",
+            tokens: 0,
+            max: 200000,
+            cost: 0,
+            tools: 0,
+            secs: 0,
+            work: 0,
+            activity: "",
+            msgs: [],
+            output: null,
+            queue: [],
+            rounds: 0,
+            ran: false,
+            sent: false,
+            dirty: false,
+            oi: 0,
+            ai: 0,
+            fu: false,
+            manual: false,
+            acts: null,
+            outs: null,
+            blocked: false,
+          },
+          o,
+        );
+      }
+      function seedChat(n, log, text, live, input) {
+        n.msgs = [
+          { r: "s", t: "Started from the board" },
+          { r: "u", t: (n.skill ? n.skill + " " : "") + n.prompt, input: input || null },
+          { r: "a", log: log, t: live ? null : text, live: !!live, out: !live },
+        ];
+        n.ran = true;
+        n.rounds = 1;
+        if (live) n.ai = log.length;
+        else {
+          n.output = text;
+          n.sent = true;
+          n.oi = 1;
+        }
+        return n;
+      }
+
+      let S;
+      function seed() {
+        const N = [],
+          E = [];
+        const F = [
+          {
+            id: "A",
+            title: "GitHub vulnerabilities",
+            loc: "~/code/shop-api",
+            tint: "yellow",
+            x: 40,
+            y: 26,
+            w: 820,
+            h: 488,
+          },
+          {
+            id: "B",
+            title: "Pull request",
+            loc: "~/code/shop-web",
+            tint: "yellow",
+            x: 890,
+            y: 26,
+            w: 830,
+            h: 838,
+          },
+          {
+            id: "C",
+            title: "New project setup",
+            loc: "~/code/new-service",
+            tint: "pink",
+            x: 170,
+            y: 570,
+            w: 690,
+            h: 474,
+            entry: true,
+          },
+        ];
+        N.push({
+          id: "s1",
+          type: "start",
+          frame: "A",
+          x: 60,
+          y: 152,
+          kind: "daily",
+          at: "09:00",
+          status: "fired",
+          last: "today",
+        });
+        N.push(
+          seedChat(
+            mk({
+              id: "a1",
+              frame: "A",
+              x: 290,
+              y: 95,
+              name: "Check for vulnerabilities",
+              prompt:
+                "Check Dependabot alerts and other bot messages on this repo for vulnerabilities.\nList each affected package with its severity and the fixed version.\nDo not change any file.",
+              skill: "$dependabot-check",
+              model: "claude/sonnet-5.6",
+              status: "working",
+              tokens: 31200,
+              cost: 0.19,
+              tools: 9,
+              secs: 74,
+              work: 14,
+              activity: "Read Dependabot alerts",
+              acts: [
+                "Read Dependabot alerts",
+                "Read bot messages on open PRs",
+                "Compared versions with the lockfile",
+                "Listed affected packages",
+              ],
+              outs: [
+                "Found 2 vulnerable dependencies. lodash 4.17.20: high, fixed in 4.17.21. axios 1.5.0: moderate, fixed in 1.6.0.",
+              ],
+            }),
+            ["Read Dependabot alerts"],
+            null,
+            true,
+          ),
+        );
+        N.push({
+          id: "k0",
+          type: "decision",
+          frame: "A",
+          x: 626,
+          y: 127,
+          label: "Vuln present?",
+          by: "llm",
+          model: "claude/haiku-5.5",
+          command: "",
+          status: "idle",
+          result: null,
+          pass: 0,
+          input: null,
+          verdicts: ["yes"],
+          reasons: ["The output lists 2 vulnerable dependencies."],
+        });
+        N.push(
+          mk({
+            id: "a2",
+            frame: "A",
+            x: 532,
+            y: 320,
+            name: "Fix and make a PR",
+            prompt:
+              "Upgrade the affected packages listed in the input.\nRun the tests. Open a pull request with the changes.",
+            skill: "$fix-and-pr",
+            model: "codex/gpt-6.2-sol",
+            acts: [
+              "Upgraded the affected packages",
+              "Ran the test suite",
+              "Pushed the branch",
+              "Opened the pull request",
+            ],
+            outs: ["Upgraded lodash and axios. Tests pass. The pull request is open."],
+            dur: 30,
+          }),
+        );
+        E.push(
+          { id: "e1", from: "s1", to: "a1", n: 1 },
+          { id: "e2", from: "a1", to: "k0", n: 0 },
+          { id: "e3", from: "k0", to: "a2", label: "yes", n: 0 },
+        );
+
+        const o1 =
+          "understanding.md is at the repo root. It covers the module map, the build and test commands, and the checkout flow.";
+        const o2 = "Retry with backoff is in the payment client. 4 files changed, 6 tests added.";
+        N.push(
+          seedChat(
+            mk({
+              id: "b1",
+              frame: "B",
+              x: 920,
+              y: 95,
+              name: "Understand the repo",
+              prompt:
+                "Analyse the code and create understanding.md at the repo root.\nCover the module map, the build and test commands, and the main flows.",
+              skill: "$understand-repo",
+              model: "claude/opus-5.6",
+              status: "completed",
+              tokens: 88400,
+              cost: 0.53,
+              tools: 31,
+              secs: 262,
+            }),
+            ["Read 214 files in src/", "Mapped modules and entry points", "Wrote understanding.md"],
+            o1,
+          ),
+        );
+        N.push(
+          seedChat(
+            mk({
+              id: "b2",
+              frame: "B",
+              x: 1280,
+              y: 95,
+              name: "Make the code changes",
+              prompt:
+                "Add retry with backoff to the payment client.\nRead understanding.md first. Add tests for the new behaviour.",
+              model: "claude/opus-5.6",
+              status: "completed",
+              tokens: 64100,
+              cost: 0.38,
+              tools: 22,
+              secs: 198,
+              outs: [o2, "Fixed the retry timing in both failing tests. 2 files changed."],
+              acts2: ["Read the message", "Edited payment-client.test.ts", "Ran the two tests"],
+            }),
+            ["Read understanding.md", "Edited src/payments/client.ts", "Added 6 tests"],
+            o2,
+            false,
+            { from: "Understand the repo", text: o1 },
+          ),
+        );
+        N.push(
+          seedChat(
+            mk({
+              id: "b3",
+              frame: "B",
+              x: 1280,
+              y: 310,
+              name: "Validate",
+              prompt:
+                "Run the tests and lint on the current changes.\nReport exactly what fails. Do not fix anything.",
+              skill: "$validate",
+              model: "codex/gpt-6.2-sol",
+              status: "working",
+              tokens: 22800,
+              cost: 0.14,
+              tools: 7,
+              secs: 51,
+              work: 16,
+              activity: "Ran lint",
+              acts: ["Ran lint", "Ran unit tests", "Ran integration tests"],
+              acts2: ["Read the message", "Ran unit tests", "Ran integration tests"],
+              outs: [
+                "2 tests fail in payment-client.test.ts: both are about retry timing. Lint is clean.",
+                "All 148 tests pass. Lint is clean.",
+              ],
+            }),
+            ["Ran lint"],
+            null,
+            true,
+            { from: "Make the code changes", text: o2 },
+          ),
+        );
+        N.push({
+          id: "k1",
+          type: "decision",
+          frame: "B",
+          x: 1374,
+          y: 520,
+          label: "Tests and lint pass?",
+          by: "llm",
+          model: "claude/haiku-5.5",
+          command: "",
+          status: "idle",
+          result: null,
+          pass: 0,
+          input: null,
+          verdicts: ["no", "yes"],
+          reasons: [
+            "The output reports 2 failing tests.",
+            "The output reports all tests passing and clean lint.",
+          ],
+        });
+        N.push({
+          id: "h1",
+          type: "human",
+          frame: "B",
+          x: 1010,
+          y: 526,
+          label: "Review before the pull request",
+          status: "idle",
+          input: null,
+        });
+        N.push(
+          mk({
+            id: "b4",
+            frame: "B",
+            x: 968,
+            y: 670,
+            name: "Make the pull request",
+            prompt:
+              "Open a pull request for the current branch.\nDescribe the change and include the validation result from the input.",
+            skill: "$open-pr",
+            model: "claude/haiku-5.5",
+            acts: ["Wrote the PR description", "Pushed the branch", "Opened the pull request"],
+            outs: ["The pull request is open. The description includes the validation result."],
+            dur: 20,
+          }),
+        );
+        E.push(
+          { id: "e4", from: "b1", to: "b2", n: 1 },
+          { id: "e5", from: "b2", to: "b3", n: 1 },
+          { id: "e6", from: "b3", to: "k1", n: 0 },
+          { id: "e7", from: "k1", to: "h1", label: "yes", n: 0 },
+          { id: "e10", from: "k1", to: "b2", label: "no", n: 0 },
+          { id: "e11", from: "h1", to: "b4", n: 0 },
+        );
+
+        N.push(
+          seedChat(
+            mk({
+              id: "c1",
+              frame: "C",
+              x: 190,
+              y: 640,
+              name: "Set up git",
+              prompt:
+                "Initialise git here: a .gitignore for this stack, a main branch, and a first commit.",
+              skill: "$setup-git",
+              status: "working",
+              tokens: 9300,
+              cost: 0.06,
+              tools: 4,
+              secs: 23,
+              work: 22,
+              activity: "Ran git init",
+              acts: [
+                "Ran git init",
+                "Wrote .gitignore",
+                "Created the main branch",
+                "Made the first commit",
+              ],
+              outs: ["Git is set up on main with a first commit."],
+            }),
+            ["Ran git init"],
+            null,
+            true,
+          ),
+        );
+        N.push(
+          mk({
+            id: "c2",
+            frame: "C",
+            x: 540,
+            y: 640,
+            name: "Create CI/CD",
+            prompt:
+              "Create a proper CI/CD pipeline: build, test and deploy.\nRun it once on a branch and report the result.",
+            skill: "$ci-cd",
+            model: "codex/gpt-6.2-sol",
+            acts: [
+              "Read the build scripts",
+              "Wrote the pipeline file",
+              "Ran the pipeline on a branch",
+            ],
+            outs: ["The pipeline builds, tests and deploys. The first run is green."],
+            dur: 32,
+          }),
+        );
+        N.push(mk({ id: "c3", frame: "C", x: 540, y: 850, status: "draft" }));
+        E.push({ id: "e8", from: "c1", to: "c2", n: 0 }, { id: "e9", from: "c2", to: "c3", n: 0 });
+
+        N.push(
+          seedChat(
+            mk({
+              id: "l1",
+              x: 910,
+              y: 900,
+              name: "Software factory board",
+              prompt: "Grill me on the board idea, then build the prototype.",
+              skill: "$grill-me",
+              loc: "~/code/t3code-fork",
+              model: "claude/opus-5.6",
+              status: "completed",
+              tokens: 142600,
+              cost: 0.86,
+              tools: 38,
+              secs: 1840,
+            }),
+            ["Read the T3 Code source", "Asked 7 questions", "Built the prototype"],
+            "The prototype is built. Open it and tell me what to change.",
+          ),
+        );
+
+        const O = [
+          seedChat(
+            mk({
+              id: "o1",
+              off: true,
+              name: "Fix the flaky login test",
+              prompt:
+                "Fix the flaky login test.\nIt fails about one run in ten on CI. Find out why before changing anything.",
+              loc: "~/code/shop-web",
+              model: "claude/sonnet-5.6",
+              status: "completed",
+              tokens: 41800,
+              cost: 0.25,
+              tools: 15,
+              secs: 310,
+            }),
+            ["Reproduced the failure", "Replaced the fixed wait with a retry"],
+            "The login test no longer depends on timing. 20 runs in a row pass.",
+          ),
+          seedChat(
+            mk({
+              id: "o2",
+              off: true,
+              name: "Rename the config loader",
+              prompt: "Rename the config loader to settings loader everywhere.",
+              loc: "~/code/shop-api",
+              model: "codex/gpt-6.2-sol",
+              status: "completed",
+              tokens: 18300,
+              cost: 0.11,
+              tools: 8,
+              secs: 96,
+            }),
+            ["Renamed the module", "Updated 12 imports"],
+            "Renamed, and all 12 imports are updated.",
+          ),
+        ];
+        for (const o of O) o.msgs[0].t = "Started as an ordinary thread";
+        S = { v: 2, frames: F, nodes: N, edges: E, other: O, seq: 100, view: null, sel: null };
+      }
+
+      /* ---------- model helpers ---------- */
+      const byId = (id) => S.nodes.find((n) => n.id === id) || S.other.find((n) => n.id === id);
+      const frameOf = (n) => S.frames.find((f) => f.id === n.frame);
+      const locOf = (n) => n.loc || frameOf(n)?.loc || "";
+      const locText = (n) => locOf(n) || "No project: scratch folder";
+      const incoming = (n) => S.edges.filter((e) => e.to === n.id);
+      const hasChat = (n) => n.type === "agent" && n.msgs.length > 0;
+      const liveTurn = (n) => {
+        for (let i = n.msgs.length - 1; i >= 0; i--)
+          if (n.msgs[i].r === "a" && n.msgs[i].live) return n.msgs[i];
+        return null;
+      };
+      const rc = (n) => ({ x: n.x, y: n.y, w: SIZE[n.type][0], h: SIZE[n.type][1] });
+      const fr = (f) => ({
+        x: f.x - (f.entry ? 150 : 0),
+        y: f.y - (f.entry ? 26 : 0),
+        w: f.w + (f.entry ? 150 : 0),
+        h: f.h + (f.entry ? 26 : 0),
+      });
+      const hit = (a, b, m = 0) =>
+        a.x < b.x + b.w + m && a.x + a.w + m > b.x && a.y < b.y + b.h + m && a.y + a.h + m > b.y;
+      function statusLabel(n) {
+        if (n.status === "working") return "Working";
+        if (n.status === "completed") return "Completed";
+        if (n.status === "paused") return "Paused";
+        if (n.status === "draft") return n.blocked ? "Set up to continue" : "Not set up";
+        if (n.blocked) return "Needs start";
+        return "Not started";
+      }
+      const pillClass = (n) =>
+        n.blocked || n.status === "paused"
+          ? "needs"
+          : { working: "running", completed: "done" }[n.status] || "";
+      const dotClass = (n) => ({ working: "running", completed: "done" })[n.status] || "";
+      function frameAt(x, y) {
+        let h = null;
+        for (const f of S.frames)
+          if (x >= f.x && x <= f.x + f.w && y >= f.y && y <= f.y + f.h) h = f;
+        return h;
+      }
+
+      /* ---------- run logic: a finished turn's final response is the box's OUTPUT, and it travels along every line ---------- */
+      function startTurn(n) {
+        if (!n.prompt) {
+          n.status = "draft";
+          n.blocked = true;
+          return;
+        }
+        const m = n.queue[0] || null;
+        if (m) n.queue.shift();
+        const old = liveTurn(n);
+        if (old) {
+          old.live = false;
+          old.t = old.t || "Stopped.";
+        }
+        n.blocked = false;
+        n.manual = false;
+        n.fu = false;
+        n.mid = false;
+        n.status = "working";
+        n.ai = 0;
+        n.activity = "Starting";
+        if (!n.msgs.length) n.msgs.push({ r: "s", t: "Started from the board" });
+        if (!n.ran) {
+          n.msgs.push({
+            r: "u",
+            t: (n.skill ? n.skill + " " : "") + n.prompt,
+            input: m && m.text ? { from: m.from, text: m.text } : null,
+          });
+          n.work = n.dur || 18 + rand(14);
+        } else {
+          n.msgs.push(
+            m
+              ? { r: "u", t: m.text || "(no output)", from: m.from }
+              : { r: "u", t: (n.skill ? n.skill + " " : "") + n.prompt },
+          );
+          n.work = 8 + rand(5);
+        }
+        n.ran = true;
+        n.rounds++;
+        n.msgs.push({ r: "a", log: [], t: null, live: true });
+      }
+      function finish(n) {
+        const turn =
+          liveTurn(n) || n.msgs[n.msgs.push({ r: "a", log: [], t: null, live: true }) - 1];
+        turn.live = false;
+        n.work = 0;
+        const text = n.manual
+          ? n.followText || "Done. I applied your follow-up."
+          : n.outs && n.outs.length
+            ? n.outs[Math.min(n.oi, n.outs.length - 1)]
+            : "Done.";
+        if (!n.manual) n.oi++;
+        turn.t = text + (n.mid ? " I also handled the message you sent while I was working." : "");
+        n.mid = false;
+        turn.out = true;
+        n.output = turn.t;
+        n.status = "completed";
+        n.activity = "";
+        const outs = S.edges.filter((e) => e.from === n.id);
+        sendOut(n, turn);
+        n.manual = false;
+        if (n.queue.length) startTurn(n);
+      }
+      function sendOut(n, turn) {
+        turn = turn || [...n.msgs].reverse().find((m) => m.r === "a" && m.out);
+        const outs = S.edges.filter((e) => e.from === n.id);
+        n.sent = true;
+        n.dirty = false;
+        if (turn) {
+          turn.held = false;
+          turn.to = outs.map((e) => title(byId(e.to)));
+        }
+        for (const e of outs) deliver(e, { from: title(n), text: n.output });
+      }
+      function deliver(e, p) {
+        e.n = (e.n || 0) + 1;
+        const t = byId(e.to);
+        if (!t) return;
+        if (t.type === "agent") {
+          t.queue.push(p);
+          if (t.status !== "working" && t.status !== "paused") startTurn(t);
+        } else if (t.type === "decision") {
+          t.input = p;
+          t.status = "checking";
+          t.work = 3;
+          t.result = null;
+        } else if (t.type === "human") {
+          t.input = p;
+          t.status = "waiting";
+        }
+      }
+      function resolveCheck(t) {
+        const i = Math.min(t.pass, (t.verdicts?.length || 1) - 1);
+        t.result = t.verdicts?.length ? t.verdicts[i] : "yes";
+        t.reason = t.reasons?.length
+          ? t.reasons[i]
+          : t.by === "command"
+            ? "The command exited with code 0."
+            : "Simulated answer from the LLM call.";
+        t.pass++;
+        t.status = "done";
+        for (const e of S.edges.filter((e) => e.from === t.id))
+          if ((e.label || "yes") === t.result) deliver(e, t.input);
+      }
+      function approve(t) {
+        t.status = "approved";
+        for (const e of S.edges.filter((e) => e.from === t.id))
+          deliver(e, t.input || { from: "Human approval", text: "" });
+      }
+      function fireStart(s) {
+        s.status = "fired";
+        s.last = "just now";
+        for (const e of S.edges.filter((e) => e.from === s.id))
+          deliver(e, { from: "Start", text: "" });
+      }
+      /* what a line would carry right now, if its source has already finished */
+      function payloadOf(a, e) {
+        if (a.type === "agent")
+          return a.status === "completed" && a.output != null && !a.dirty
+            ? { from: title(a), text: a.output }
+            : null;
+        if (a.type === "decision")
+          return a.status === "done" && (e.label || "yes") === a.result ? a.input : null;
+        if (a.type === "human")
+          return a.status === "approved" ? a.input || { from: "Human approval", text: "" } : null;
+        return a.status === "fired" ? { from: "Start", text: "" } : null;
+      }
+      function resetNode(n) {
+        if (n.type === "agent") {
+          Object.assign(n, {
+            status: n.prompt ? "ready" : "draft",
+            tokens: 0,
+            cost: 0,
+            tools: 0,
+            secs: 0,
+            work: 0,
+            activity: "",
+            blocked: false,
+            output: null,
+            queue: [],
+            rounds: 0,
+            ran: false,
+            sent: false,
+            dirty: false,
+            oi: 0,
+            manual: false,
+          });
+          if (n.msgs.length) {
+            const l = liveTurn(n);
+            if (l) {
+              l.live = false;
+              l.t = "Stopped for a new run.";
+            }
+            n.msgs.push({ r: "s", t: "New run from the board" });
+          }
+        } else if (n.type === "decision")
+          Object.assign(n, { status: "idle", result: null, reason: null, pass: 0, input: null });
+        else if (n.type === "human") Object.assign(n, { status: "idle", input: null });
+        else n.status = "idle";
+      }
+      function runSet(ns) {
+        const ids = new Set(ns.map((n) => n.id));
+        for (const e of S.edges) if (ids.has(e.to) || ids.has(e.from)) e.n = 0;
+        for (const n of ns) resetNode(n);
+        let entries = ns.filter((n) => incoming(n).every((e) => !ids.has(e.from)));
+        if (!entries.length && ns.length)
+          entries = [[...ns].sort((p, q) => p.y - q.y || p.x - q.x)[0]];
+        let started = false;
+        for (const n of entries) {
+          const ext = incoming(n).filter((e) => !ids.has(e.from));
+          if (n.type === "start") {
+            fireStart(n);
+            started = true;
+          } else if (!ext.length || incoming(n).some((e) => ids.has(e.from))) {
+            if (n.type === "agent") startTurn(n);
+            else if (n.type === "decision") deliver({ to: n.id }, { from: "", text: "" });
+            else n.status = "waiting";
+            started = true;
+          } else
+            for (const e of ext) {
+              const p = payloadOf(byId(e.from), e);
+              if (p) {
+                deliver(e, p);
+                started = true;
+              }
+            }
+        }
+        return started;
+      }
+      const runFrame = (fid) => runSet(S.nodes.filter((n) => n.frame === fid));
+      function runFrom(s) {
+        const seen = new Set([s.id]),
+          q = [s];
+        while (q.length) {
+          const n = q.shift();
+          for (const e of S.edges)
+            if (e.from === n.id && !seen.has(e.to)) {
+              seen.add(e.to);
+              q.push(byId(e.to));
+            }
+        }
+        return runSet(S.nodes.filter((n) => seen.has(n.id)));
+      }
+      function followUp(n, text) {
+        const first = !n.msgs.some((m) => m.r === "a");
+        if (!n.prompt) n.prompt = text;
+        const l = liveTurn(n);
+        if (n.status === "working" && l) {
+          l.live = false;
+          l.t = "";
+          n.msgs.push(
+            { r: "u", t: text },
+            { r: "a", log: ["Read your message"], t: null, live: true },
+          );
+          n.work += 5;
+          n.mid = true;
+          return;
+        }
+        n.msgs.push({ r: "u", t: text });
+        n.manual = true;
+        n.followText = first ? "Done." : null;
+        n.status = "working";
+        n.work = 7 + rand(4);
+        n.ai = 1;
+        n.fu = true;
+        n.activity = "Read your message";
+        n.msgs.push({ r: "a", log: ["Read your message"], t: null, live: true });
+      }
+      function step(n) {
+        n.secs++;
+        const d = 500 + rand(1900);
+        n.tokens = Math.min(n.max, n.tokens + d);
+        n.cost += d * 6e-6;
+        const A = n.fu ? FOLLOW : n.rounds > 1 ? n.acts2 || FOLLOW : n.acts || ACTS,
+          l = liveTurn(n);
+        if (n.secs % 3 === 0 && n.ai < A.length) {
+          const a = A[n.ai++];
+          n.tools++;
+          n.activity = a;
+          if (l) l.log.push(a);
+        } else if (n.secs % 4 === 0) n.tools++;
+        if (--n.work <= 0) finish(n);
+      }
+      function tick() {
+        for (const n of [...S.nodes]) {
+          if (n.type === "agent" && n.status === "working") step(n);
+          else if (n.type === "decision" && n.status === "checking" && --n.work <= 0)
+            resolveCheck(n);
+        }
+        for (const n of S.other) if (n.status === "working") step(n);
+        paint();
+      }
+
+      /* ---------- board painting ---------- */
+      const board = $("#board"),
+        world = $("#world"),
+        nodesEl = $("#nodes"),
+        framesEl = $("#frames"),
+        eg = $("#eg"),
+        elabs = $("#elabs"),
+        pop = $("#pop"),
+        addMenu = $("#addMenu");
+      const NEl = new Map(),
+        FEl = new Map();
+      function nodeHtml(n) {
+        const hd =
+          '<span class="hd" data-act="connect" title="Drag to another box to draw a line"></span>';
+        if (n.type === "agent") {
+          const m = modelOf(n.model),
+            one = (s) => esc(String(s).replace(/\s+/g, " "));
+          const note =
+            n.status === "completed"
+              ? "<b>OUTPUT</b> " + one(n.output)
+              : n.blocked && n.status === "draft"
+                ? "Line stops here. Click to set up."
+                : n.blocked
+                  ? "Click, then press Start chat."
+                  : n.status === "draft"
+                    ? "Click to set up"
+                    : n.status === "ready"
+                      ? "No chat yet. Click to edit."
+                      : "";
+          return `<div class="nb"><div class="nrow"><span class="pill ${pillClass(n)}" title="${n.status === "ready" && incoming(n).length ? "Waiting for the box before it" : ""}">${statusLabel(n)}</span>${n.prompt ? `<span class="chip" title="${esc(m[2] ? m[2] + " model" : "Uses the project default model")}">${esc(m[1])}</span>` : ""}${n.rounds > 1 ? `<span class="chip tc" title="${n.rounds} turns in this chat in this run">×${n.rounds}</span>` : ""}<button class="ib" data-act="edit" title="Edit box" aria-label="Edit box">${PEN}</button></div>
+    <div class="np">${esc(n.prompt ? title(n) : "Empty box")}</div>${n.name && n.prompt ? `<div class="npr">${one(n.prompt)}</div>` : ""}
+    <div class="nbot">${n.skill ? `<div class="nm sk mono">${esc(n.skill)}</div>` : ""}<div class="nm mono">${esc(locText(n))}</div><div class="na" data-f="act">${note}</div></div></div>
+    <div class="ns"><div class="sb"><i>Tokens</i><b><span data-f="tok">0</span><small> / ${fmtTok(n.max)}</small></b><span class="bar"><span data-f="bar"></span></span></div><div class="sb"><i>Cost</i><b data-f="cost">$0.00</b></div><div class="sb"><i>Tool uses</i><b data-f="tools">0</b></div><div class="sb"><i>Time</i><b data-f="time">00:00</b></div></div>${hd}`;
+        }
+        if (n.type === "decision")
+          return `<div class="dia"></div><div class="dl">${esc(n.label)}<small>${n.status === "checking" ? "checking" : n.result || ""}</small></div>${hd}`;
+        if (n.type === "human") {
+          const p =
+            n.status === "waiting"
+              ? '<span class="pill needs">Waiting for approval</span>'
+              : n.status === "approved"
+                ? '<span class="pill done">Approved</span>'
+                : '<span class="pill">Not reached</span>';
+          return `<div class="hrow">${p}<span class="grow"></span><button class="ib" data-act="edit" title="Edit" aria-label="Edit human approval">${PEN}</button></div><div class="hl">${esc(n.label)}</div>${n.status === "waiting" ? '<div class="hrow"><button class="btn sm pri" data-act="approve">Approve</button></div>' : ""}${hd}`;
+        }
+        const k =
+          n.kind === "daily"
+            ? "Daily at " + esc(n.at)
+            : n.kind === "bot"
+              ? "On bot message"
+              : "Manual start";
+        const sub = n.status === "fired" ? "Ran " + (n.last || "just now") : "Not run yet";
+        return `${CLOCK}<div class="stx"><b>${k}</b><i>${sub}</i></div><button class="btn sm" data-act="runNow" title="Start the boxes after this now">Run</button>${hd}`;
+      }
+      const sig = (n) =>
+        [
+          n.type,
+          n.status,
+          n.name,
+          n.prompt,
+          n.skill,
+          n.model,
+          n.label,
+          n.kind,
+          n.at,
+          n.result,
+          n.blocked,
+          n.last,
+          locOf(n),
+          incoming(n).length,
+          n.max,
+          n.output,
+          n.dirty,
+          n.rounds,
+        ].join("|");
+      function paintNodes() {
+        const seen = new Set();
+        for (const n of S.nodes) {
+          seen.add(n.id);
+          let el = NEl.get(n.id);
+          if (!el) {
+            el = document.createElement("div");
+            el.dataset.node = n.id;
+            el.tabIndex = 0;
+            el.setAttribute("role", "button");
+            nodesEl.append(el);
+            NEl.set(n.id, el);
+          }
+          const [w, h] = SIZE[n.type];
+          el.style.left = n.x + "px";
+          el.style.top = n.y + "px";
+          el.style.width = w + "px";
+          el.style.height = h + "px";
+          const s = sig(n);
+          if (el._sig !== s) {
+            el._sig = s;
+            const fl = el.classList.contains("flash");
+            el.className =
+              `node ${n.type} st-${n.type === "decision" ? (n.status === "checking" ? "checking" : n.result || "idle") : n.status}` +
+              (n.blocked ? " blocked" : "") +
+              (fl ? " flash" : "");
+            el.innerHTML = nodeHtml(n);
+            el.setAttribute(
+              "aria-label",
+              n.type === "agent"
+                ? (hasChat(n) ? "Open chat: " : "Set up box: ") + title(n)
+                : title(n),
+            );
+          }
+          if (n.type === "agent") {
+            const q = (f) => el.querySelector(`[data-f=${f}]`);
+            q("tok").textContent = n.tokens ? fmtTok(n.tokens) : "0";
+            q("bar").style.width = Math.min(100, (n.tokens / n.max) * 100) + "%";
+            q("cost").textContent = fmtCost(n.cost);
+            q("tools").textContent = n.tools;
+            q("time").textContent = fmtTime(n.secs);
+            if (n.status === "working")
+              q("act").textContent =
+                n.activity + (n.queue.length ? " · " + n.queue.length + " message queued" : "");
+          }
+        }
+        for (const [id, el] of NEl)
+          if (!seen.has(id)) {
+            el.remove();
+            NEl.delete(id);
+          }
+      }
+      const mctx = document.createElement("canvas").getContext("2d");
+      function fitInput(i) {
+        const cs = getComputedStyle(i);
+        mctx.font = cs.font || `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+        i.style.width =
+          Math.ceil(mctx.measureText(i.value || i.placeholder || "").width) + 16 + "px";
+      }
+      function paintFrames() {
+        const seen = new Set();
+        for (const f of S.frames) {
+          seen.add(f.id);
+          let el = FEl.get(f.id);
+          if (!el) {
+            el = document.createElement("div");
+            el.dataset.frame = f.id;
+            el.innerHTML = `<div class="fhead"><input class="ftitle" id="ft-${f.id}" aria-label="Sub-canvas name" data-ff="title"><input class="floc" id="fl-${f.id}" aria-label="Location" data-ff="loc" spellcheck="false" placeholder="location"><span class="grow"></span><button class="btn sm" data-act="fadd" title="Add a box inside this sub-canvas">+ Box</button><button class="btn sm" data-act="frun" title="Start every line in this sub-canvas from the beginning">Run</button><button class="btn sm" data-act="fuse" title="Copy these boxes and lines to another folder">Use at another location</button><button class="btn sm" data-act="fmenu" title="Colour, export, remove" aria-label="More for this sub-canvas">⋯</button><span class="fstat" data-f="fs"></span></div>${f.entry ? '<div class="fentry"><svg width="160" height="56" viewBox="0 0 160 56" fill="none" stroke="#71717a" stroke-width="1.4"><path d="M2 8l20 4M126 22l30 9M156 31l-9-6.5M156 31l-10.5 1.5"/></svg><span>subscriber, expose</span></div>' : ""}<span class="fres" data-act="resize" title="Resize"></span>`;
+            framesEl.append(el);
+            FEl.set(f.id, el);
+          }
+          el.className = "frame " + f.tint;
+          el.style.left = f.x + "px";
+          el.style.top = f.y + "px";
+          el.style.width = f.w + "px";
+          el.style.height = f.h + "px";
+          const ti = el.querySelector("[data-ff=title]"),
+            li = el.querySelector("[data-ff=loc]");
+          if (document.activeElement !== ti) ti.value = f.title;
+          if (document.activeElement !== li) li.value = f.loc;
+          fitInput(ti);
+          fitInput(li);
+          const ag = S.nodes.filter((n) => n.frame === f.id && n.type === "agent");
+          const r = ag.filter((n) => n.status === "working").length,
+            d = ag.filter((n) => n.status === "completed").length;
+          el.querySelector("[data-f=fs]").textContent =
+            `${r} working · ${d} completed · ${fmtTok(ag.reduce((a, n) => a + n.tokens, 0))} tokens · ${fmtCost(ag.reduce((a, n) => a + n.cost, 0))}`;
+        }
+        for (const [id, el] of FEl)
+          if (!seen.has(id)) {
+            el.remove();
+            FEl.delete(id);
+          }
+      }
+      /* a line that closes a loop is a line back: it is drawn dashed and routed around the boxes */
+      function backSet() {
+        const back = new Set(),
+          st = {},
+          out = (id) => S.edges.filter((e) => e.from === id);
+        const visit = (id) => {
+          st[id] = 1;
+          for (const e of out(id)) {
+            if (st[e.to] === 1) back.add(e.id);
+            else if (!st[e.to]) visit(e.to);
+          }
+          st[id] = 2;
+        };
+        for (const n of S.nodes) if (!incoming(n).length && !st[n.id]) visit(n.id);
+        for (const n of [...S.nodes].sort((p, q) => p.y - q.y || p.x - q.x))
+          if (!st[n.id]) visit(n.id);
+        return back;
+      }
+      function route(a, b, back) {
+        const [aw, ah] = SIZE[a.type],
+          [bw, bh] = SIZE[b.type];
+        const ac = { x: a.x + aw / 2, y: a.y + ah / 2 },
+          bc = { x: b.x + bw / 2, y: b.y + bh / 2 },
+          dx = bc.x - ac.x,
+          dy = bc.y - ac.y;
+        if (back) {
+          if (Math.abs(dy) >= Math.abs(dx) * 0.6) {
+            const p = { x: a.x + aw, y: ac.y },
+              q = { x: b.x + bw, y: bc.y },
+              k = 60 + Math.abs(dy) * 0.22;
+            return {
+              d: `M${p.x} ${p.y}C${p.x + k} ${p.y} ${q.x + k} ${q.y} ${q.x} ${q.y}`,
+              mx: (p.x + q.x) / 2 + k * 0.75,
+              my: (p.y + q.y) / 2,
+            };
+          }
+          const p = { x: ac.x, y: a.y },
+            q = { x: bc.x, y: b.y },
+            k = 60 + Math.abs(dx) * 0.22;
+          return {
+            d: `M${p.x} ${p.y}C${p.x} ${p.y - k} ${q.x} ${q.y - k} ${q.x} ${q.y}`,
+            mx: (p.x + q.x) / 2,
+            my: (p.y + q.y) / 2 - k * 0.75,
+          };
+        }
+        if (Math.abs(dx) >= Math.abs(dy) * 0.9) {
+          const s = dx >= 0 ? 1 : -1,
+            p = { x: ac.x + (s * aw) / 2, y: ac.y },
+            q = { x: bc.x - (s * bw) / 2, y: bc.y },
+            k = Math.max(30, Math.abs(q.x - p.x) / 2);
+          return {
+            d: `M${p.x} ${p.y}C${p.x + s * k} ${p.y} ${q.x - s * k} ${q.y} ${q.x} ${q.y}`,
+            mx: (p.x + q.x) / 2,
+            my: (p.y + q.y) / 2,
+          };
+        }
+        const s = dy >= 0 ? 1 : -1,
+          p = { x: ac.x, y: ac.y + (s * ah) / 2 },
+          q = { x: bc.x, y: bc.y - (s * bh) / 2 },
+          k = Math.max(30, Math.abs(q.y - p.y) / 2);
+        return {
+          d: `M${p.x} ${p.y}C${p.x} ${p.y + s * k} ${q.x} ${q.y - s * k} ${q.x} ${q.y}`,
+          mx: (p.x + q.x) / 2,
+          my: (p.y + q.y) / 2,
+        };
+      }
+      let tmpEdge = null;
+      function paintEdges() {
+        let h = "",
+          l = "";
+        const back = backSet();
+        for (const e of S.edges) {
+          const a = byId(e.from),
+            b = byId(e.to);
+          if (!a || !b) continue;
+          const bk = back.has(e.id),
+            { d, mx, my } = route(a, b, bk),
+            on = e.n > 0;
+          h += `<path class="e${on ? " taken" : ""}${bk ? " back" : ""}${S.sel === e.id ? " sel" : ""}" d="${d}" marker-end="url(#${on ? "ahp" : "ah"})"/><path class="hit" data-edge="${e.id}" d="${d}"><title>${bk ? "Line back: the OUTPUT goes into the earlier box's same chat. " : "Line: carries the OUTPUT to the next box. "}Click to select, then remove.</title></path>`;
+          const cnt = e.n > 1 ? " ×" + e.n : "";
+          if (e.label)
+            l += `<button class="elab${on ? " taken" : ""}" data-act="flip" data-edge="${e.id}" style="left:${mx}px;top:${my}px" title="Click to switch between yes and no">${e.label}${cnt}</button>`;
+          else if (cnt)
+            l += `<span class="elab taken" style="left:${mx + 16}px;top:${my - 11}px" title="Used ${e.n} times in this run">${cnt.trim()}</span>`;
+          if (S.sel === e.id)
+            l += `<button class="edel" data-act="edel" data-edge="${e.id}" style="left:${mx + (e.label || cnt ? 34 : 0)}px;top:${my}px" title="Remove this line" aria-label="Remove this line">×</button>`;
+        }
+        if (tmpEdge)
+          h += `<path class="tmp" d="M${tmpEdge.p.x} ${tmpEdge.p.y}L${tmpEdge.q.x} ${tmpEdge.q.y}"/>`;
+        eg.innerHTML = h;
+        elabs.innerHTML = l;
+      }
+      function paintTotals() {
+        const ag = S.nodes.filter((n) => n.type === "agent");
+        const run = ag.filter((n) => n.status === "working").length,
+          need = S.nodes.filter(
+            (n) =>
+              (n.type === "human" && n.status === "waiting") || n.status === "paused" || n.blocked,
+          ).length;
+        const locs = new Set(ag.filter((n) => n.status === "working").map(locOf)).size;
+        $("#totals").innerHTML =
+          `<span class="tag"><span class="dot ${run ? "running" : ""}"></span>${run} working${run ? `<span class="opt2">at ${locs} location${locs > 1 ? "s" : ""}</span>` : ""}</span>${need ? `<span class="tag need">${need} waiting<span class="opt2">on you</span></span>` : ""}<span class="tag opt3">${fmtTok(ag.reduce((a, n) => a + n.tokens, 0))} tokens</span><span class="tag opt3">${fmtCost(ag.reduce((a, n) => a + n.cost, 0))}</span>`;
+        $("#navCnt").textContent = run ? run + " working" : "";
+      }
+      let sideSig = "";
+      function paintSide() {
+        const row = (n) =>
+          `<div class="srow st${cur === n.id ? " on" : ""}" role="button" tabindex="0" data-thread="${n.id}" title="${esc(title(n))}${n.off ? ". Drag onto the board to make it a box." : ""}"${n.off ? ' draggable="true"' : ""}><span class="dot ${dotClass(n)}"></span><span class="tt">${esc(title(n))}</span></div>`;
+        let h = "";
+        for (const f of S.frames) {
+          const c = S.nodes.filter((n) => n.frame === f.id && hasChat(n));
+          h += `<div class="sgroup"><div class="sgh"><i class="${f.tint}"></i>${esc(f.title)}<span>${esc(f.loc.split("/").filter(Boolean).pop() || "")}</span></div>${c.map(row).join("") || '<div class="sempty">No chats started yet</div>'}</div>`;
+        }
+        const loose = S.nodes.filter((n) => !n.frame && hasChat(n));
+        if (loose.length)
+          h += `<div class="sgroup"><div class="sgh"><i></i>On the board, no sub-canvas</div>${loose.map(row).join("")}</div>`;
+        h += `<div class="sgroup"><div class="sgh">Other chats<span style="font-family:inherit">drag onto the board</span></div>${S.other.map(row).join("") || '<div class="sempty">None</div>'}</div>`;
+        if (h !== sideSig) {
+          sideSig = h;
+          $("#threads").innerHTML = h;
+        }
+        $("#navBoard").classList.toggle("on", !cur);
+      }
+      function applyView() {
+        world.style.transform = `translate(${S.view.x}px,${S.view.y}px) scale(${S.view.k})`;
+        board.style.backgroundSize = 22 * S.view.k + "px " + 22 * S.view.k + "px";
+        board.style.backgroundPosition = S.view.x + "px " + S.view.y + "px";
+        $("#zpct").textContent = Math.round(S.view.k * 100) + "%";
+        syncPop();
+      }
+      function paint() {
+        paintFrames();
+        paintNodes();
+        paintEdges();
+        paintTotals();
+        paintSide();
+        if (cur) paintChat();
+      }
+
+      /* ---------- view: pan, zoom, fit ---------- */
+      function toWorld(cx, cy) {
+        const r = board.getBoundingClientRect();
+        return { x: (cx - r.left - S.view.x) / S.view.k, y: (cy - r.top - S.view.y) / S.view.k };
+      }
+      function zoomAt(k, cx, cy) {
+        const r = board.getBoundingClientRect();
+        cx ??= r.left + r.width / 2;
+        cy ??= r.top + r.height / 2;
+        k = Math.min(1.6, Math.max(0.25, k));
+        const w = toWorld(cx, cy);
+        S.view.k = k;
+        S.view.x = cx - r.left - w.x * k;
+        S.view.y = cy - r.top - w.y * k;
+        applyView();
+      }
+      function bbox() {
+        let x0 = 1e9,
+          y0 = 1e9,
+          x1 = -1e9,
+          y1 = -1e9;
+        const add = (x, y, w, h) => {
+          x0 = Math.min(x0, x);
+          y0 = Math.min(y0, y);
+          x1 = Math.max(x1, x + w);
+          y1 = Math.max(y1, y + h);
+        };
+        for (const f of S.frames) {
+          const b = fr(f);
+          add(b.x, b.y, b.w, b.h);
+        }
+        for (const n of S.nodes) add(n.x, n.y, ...SIZE[n.type]);
+        if (x0 > x1) return { x0: 0, y0: 0, x1: 800, y1: 500 };
+        return { x0, y0, x1, y1 };
+      }
+      function fit() {
+        const r = board.getBoundingClientRect();
+        if (!r.width) return;
+        const b = bbox(),
+          bw = b.x1 - b.x0,
+          bh = b.y1 - b.y0;
+        let k = Math.min((r.width - 48) / bw, (r.height - 84) / bh, 1);
+        if (k < 0.4 && r.width < 700) {
+          k = 0.5;
+          S.view = { k, x: 16 - b.x0 * k, y: 14 - b.y0 * k };
+        } else {
+          k = Math.max(0.25, k);
+          S.view = {
+            k,
+            x: (r.width - bw * k) / 2 - b.x0 * k,
+            y: Math.max(14, (r.height - 56 - bh * k) / 2) - b.y0 * k,
+          };
+        }
+        applyView();
+      }
+      function centreOn(n) {
+        const r = board.getBoundingClientRect(),
+          [w, h] = SIZE[n.type];
+        S.view.k = Math.max(S.view.k, 0.8);
+        S.view.x = r.width / 2 - (n.x + w / 2) * S.view.k;
+        S.view.y = r.height / 2 - (n.y + h / 2) * S.view.k;
+        applyView();
+        const el = NEl.get(n.id);
+        if (el) {
+          el.classList.remove("flash");
+          void el.offsetWidth;
+          el.classList.add("flash");
+        }
+      }
+      board.addEventListener(
+        "wheel",
+        (e) => {
+          if (e.target.closest("#pop,#legend")) return;
+          e.preventDefault();
+          if (e.ctrlKey || e.metaKey)
+            zoomAt(S.view.k * Math.exp(-e.deltaY * 0.01), e.clientX, e.clientY);
+          else {
+            S.view.x -= e.deltaX;
+            S.view.y -= e.deltaY;
+            applyView();
+          }
+        },
+        { passive: false },
+      );
+
+      /* ---------- pointer: pan, drag box, drag sub-canvas, resize, draw line ---------- */
+      let drag = null;
+      board.addEventListener("pointerdown", (e) => {
+        if (e.button) return;
+        const t = e.target;
+        if (t.closest("#pop,#addMenu,#zoom,#legend")) return;
+        const act = t.closest("[data-act]")?.dataset.act,
+          nodeEl = t.closest("[data-node]"),
+          frEl = t.closest("[data-frame]"),
+          hitE = t.closest("[data-edge]");
+        const w = toWorld(e.clientX, e.clientY);
+        if (!addMenu.hidden && !t.closest("#addBtn")) addMenu.hidden = true;
+        if (act === "connect") {
+          commitPop();
+          drag = { k: "connect", from: nodeEl.dataset.node };
+          e.preventDefault();
+          return;
+        }
+        if (act === "resize") {
+          commitPop();
+          const f = S.frames.find((f) => f.id === frEl.dataset.frame);
+          drag = { k: "resize", f, ox: w.x - f.w, oy: w.y - f.h, w0: f.w, h0: f.h };
+          e.preventDefault();
+          return;
+        }
+        if (act || t.closest("input,button,select,textarea")) {
+          if (act !== "edit") commitPop();
+          return;
+        }
+        commitPop();
+        if (hitE && !nodeEl) {
+          S.sel = hitE.dataset.edge;
+          paintEdges();
+          return;
+        }
+        if (S.sel) {
+          S.sel = null;
+          paintEdges();
+        }
+        if (nodeEl) {
+          const n = byId(nodeEl.dataset.node);
+          drag = {
+            k: "node",
+            n,
+            ox: w.x - n.x,
+            oy: w.y - n.y,
+            sx: e.clientX,
+            sy: e.clientY,
+            moved: false,
+            x0: n.x,
+            y0: n.y,
+          };
+          return;
+        }
+        if (frEl && t.closest(".fhead")) {
+          const f = S.frames.find((f) => f.id === frEl.dataset.frame);
+          drag = { k: "frame", f, lx: w.x, ly: w.y, x0: f.x, y0: f.y, moved: false };
+          return;
+        }
+        drag = { k: "pan", sx: e.clientX, sy: e.clientY, vx: S.view.x, vy: S.view.y };
+        board.classList.add("panning");
+      });
+      addEventListener("pointermove", (e) => {
+        if (!drag) return;
+        const w = toWorld(e.clientX, e.clientY);
+        if (drag.k === "pan") {
+          S.view.x = drag.vx + e.clientX - drag.sx;
+          S.view.y = drag.vy + e.clientY - drag.sy;
+          applyView();
+        } else if (drag.k === "node") {
+          if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 5) return;
+          drag.moved = true;
+          drag.n.x = Math.round(w.x - drag.ox);
+          drag.n.y = Math.round(w.y - drag.oy);
+          paintNodes();
+          paintEdges();
+        } else if (drag.k === "frame") {
+          const dx = w.x - drag.lx,
+            dy = w.y - drag.ly;
+          if (!dx && !dy) return;
+          drag.moved = true;
+          drag.lx = w.x;
+          drag.ly = w.y;
+          drag.f.x += dx;
+          drag.f.y += dy;
+          for (const n of S.nodes)
+            if (n.frame === drag.f.id) {
+              n.x += dx;
+              n.y += dy;
+            }
+          paintFrames();
+          paintNodes();
+          paintEdges();
+        } else if (drag.k === "resize") {
+          const f = drag.f;
+          let mw = 620,
+            mh = 200;
+          for (const n of S.nodes)
+            if (n.frame === f.id) {
+              const r = rc(n);
+              mw = Math.max(mw, r.x + r.w + 16 - f.x);
+              mh = Math.max(mh, r.y + r.h + 14 - f.y);
+            }
+          f.w = Math.max(mw, w.x - drag.ox);
+          f.h = Math.max(mh, w.y - drag.oy);
+          paintFrames();
+        } else if (drag.k === "connect") {
+          const a = byId(drag.from),
+            [aw, ah] = SIZE[a.type];
+          tmpEdge = { p: { x: a.x + aw, y: a.y + ah / 2 }, q: w };
+          paintEdges();
+        }
+      });
+      addEventListener("pointerup", (e) => {
+        if (!drag) return;
+        const d = drag;
+        drag = null;
+        board.classList.remove("panning");
+        if (d.k === "node") {
+          if (d.moved) dropNode(d.n, d.x0, d.y0);
+          else nodeClick(d.n);
+        } else if (d.k === "frame") {
+          if (!d.moved) return;
+          const f = d.f;
+          if (frameClash(f)) {
+            const dx = d.x0 - f.x,
+              dy = d.y0 - f.y;
+            f.x = d.x0;
+            f.y = d.y0;
+            for (const n of S.nodes)
+              if (n.frame === f.id) {
+                n.x += dx;
+                n.y += dy;
+              }
+            toast("No room there: it would cover something else. Moved back.");
+          }
+          paint();
+        } else if (d.k === "resize") {
+          const f = d.f;
+          if (frameClash(f)) {
+            f.w = d.w0;
+            f.h = d.h0;
+            toast("No room to grow there: it would cover something else.");
+          }
+          paint();
+        } else if (d.k === "connect") {
+          tmpEdge = null;
+          const el = document.elementFromPoint(e.clientX, e.clientY)?.closest("[data-node]");
+          if (el) connect(d.from, el.dataset.node);
+          paint();
+        }
+      });
+      const frameClash = (f) =>
+        S.frames.some((o) => o !== f && hit(fr(f), fr(o), 10)) ||
+        S.nodes.some((n) => n.frame !== f.id && hit(fr(f), rc(n), 8));
+      /* place a box at its current x,y if that is a legal spot; returns false when it is not */
+      function settle(n) {
+        const r = rc(n),
+          f = frameAt(r.x + r.w / 2, r.y + r.h / 2);
+        if (f) {
+          n.x = Math.round(Math.max(f.x + 12, Math.min(f.x + f.w - r.w - 12, n.x)));
+          n.y = Math.round(Math.max(f.y + 56, Math.min(f.y + f.h - r.h - 12, n.y)));
+        } else if (S.frames.some((o) => hit(r, fr(o), 6))) return false;
+        if (S.nodes.some((m) => m !== n && hit(rc(n), rc(m), 6))) return false;
+        n.frame = f ? f.id : null;
+        return true;
+      }
+      function dropNode(n, x0, y0) {
+        const was = n.frame;
+        if (!settle(n)) {
+          n.x = x0;
+          n.y = y0;
+          n.frame = was;
+          paint();
+          toast(
+            "No room there. Drop it on free space, fully inside a sub-canvas or fully outside. Moved back.",
+          );
+          return;
+        }
+        paint();
+        if (n.frame !== was) {
+          const f = frameOf(n);
+          toast(f ? "Now part of “" + f.title + "”." : "Now a loose box, outside any sub-canvas.");
+        }
+      }
+      function connect(from, to) {
+        if (from === to || S.edges.some((e) => e.from === from && e.to === to)) return;
+        const a = byId(from),
+          b = byId(to);
+        if (b.type === "start") {
+          toast("A Start has no line coming in.");
+          return;
+        }
+        const e = { id: "e" + S.seq++, from, to, n: 0 };
+        if (a.type === "decision")
+          e.label = S.edges.some((x) => x.from === from && x.label === "yes") ? "no" : "yes";
+        S.edges.push(e);
+        const p = payloadOf(a, e);
+        if (p) {
+          deliver(e, p);
+          toast(
+            "“" + title(a) + "” had already finished, so its output went along the new line now.",
+          );
+        }
+      }
+      function nodeClick(n) {
+        if (n.type === "agent" && hasChat(n)) {
+          go("chat-" + n.id);
+          return;
+        }
+        openEditor(n);
+      }
+      nodesEl.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && e.target.dataset.node) {
+          e.preventDefault();
+          nodeClick(byId(e.target.dataset.node));
+        }
+      });
+
+      /* ---------- drag a chat from the list, or a file, onto the board ---------- */
+      $("#threads").addEventListener("dragstart", (e) => {
+        const r = e.target.closest("[data-thread]");
+        if (!r) return;
+        e.dataTransfer.setData("text/plain", "thread:" + r.dataset.thread);
+        e.dataTransfer.effectAllowed = "copyMove";
+      });
+      board.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+        board.classList.add("dropping");
+      });
+      board.addEventListener("dragleave", (e) => {
+        if (e.target === board) board.classList.remove("dropping");
+      });
+      addEventListener("dragend", () => board.classList.remove("dropping"));
+      board.addEventListener("drop", (e) => {
+        e.preventDefault();
+        board.classList.remove("dropping");
+        const file = e.dataTransfer.files && e.dataTransfer.files[0];
+        if (file) {
+          const rd = new FileReader();
+          rd.onload = () => openImport(String(rd.result));
+          rd.readAsText(file);
+          return;
+        }
+        const d = e.dataTransfer.getData("text/plain") || "";
+        if (!d.startsWith("thread:")) return;
+        const n = S.other.find((x) => x.id === d.slice(7));
+        if (!n) return;
+        const w = toWorld(e.clientX, e.clientY);
+        placeChat(n, w.x, w.y);
+      });
+      function placeChat(n, x, y) {
+        if (cur) go("board");
+        commitPop();
+        S.other = S.other.filter((o) => o !== n);
+        n.off = false;
+        n.frame = null;
+        const [w, h] = SIZE.agent;
+        if (x == null) {
+          Object.assign(n, freeOut(w, h));
+        } else {
+          n.x = Math.round(x - w / 2);
+          n.y = Math.round(y - h / 2);
+          if (!settle(n)) {
+            const f = frameAt(x, y);
+            Object.assign(n, f ? freeIn(f, w, h) : freeOut(w, h));
+            n.frame = f ? f.id : null;
+          }
+        }
+        const last = [...n.msgs].reverse().find((m) => m.r === "a" && m.t);
+        if (last && n.status === "completed") {
+          n.output = last.t;
+          last.out = true;
+        }
+        n.ran = true;
+        n.rounds = Math.max(1, n.rounds);
+        n.sent = true;
+        n.queue = [];
+        S.nodes.push(n);
+        paint();
+        const f = frameOf(n);
+        toast(
+          "This chat is now a box" +
+            (f ? " in “" + f.title + "”" : "") +
+            ". Its first message is the prompt.",
+        );
+        return n;
+      }
+
+      $("#threads").addEventListener("keydown", (e) => {
+        if ((e.key === "Enter" || e.key === " ") && e.target.dataset.thread) {
+          e.preventDefault();
+          e.target.click();
+        }
+      });
+      /* ---------- clicks (delegated) ---------- */
+      document.addEventListener("pointerdown", (e) => {
+        const s = $("#side");
+        if (s.classList.contains("open") && !e.target.closest("#side,[data-act=side]"))
+          s.classList.remove("open");
+      });
+      document.addEventListener("click", (e) => {
+        const th = e.target.closest("[data-thread]");
+        if (th) {
+          go("chat-" + th.dataset.thread);
+          $("#side").classList.remove("open");
+          return;
+        }
+        const ad = e.target.closest("[data-add]");
+        if (ad) {
+          addMenu.hidden = true;
+          if (ad.dataset.add === "import") openImport("", $("#addBtn"));
+          else addNode(ad.dataset.add);
+          return;
+        }
+        const b = e.target.closest("[data-act]");
+        if (!b) return;
+        const act = b.dataset.act,
+          nid = b.closest("[data-node]")?.dataset.node,
+          fid = b.closest("[data-frame]")?.dataset.frame,
+          n = nid && byId(nid);
+        if (act === "toBoard") {
+          go("board");
+          $("#side").classList.remove("open");
+        } else if (act === "side") $("#side").classList.toggle("open");
+        else if (act === "newThread") {
+          newThread();
+          $("#side").classList.remove("open");
+        } else if (act === "addMenu") {
+          const r = b.getBoundingClientRect(),
+            br = board.getBoundingClientRect();
+          addMenu.hidden = !addMenu.hidden;
+          addMenu.style.right = Math.max(8, br.right - r.right) + "px";
+          addMenu.style.top = "8px";
+          commitPop();
+        } else if (act === "addSub") addSub();
+        else if (act === "import") openImport("", b);
+        else if (act === "zin") zoomAt(S.view.k * 1.2);
+        else if (act === "zout") zoomAt(S.view.k / 1.2);
+        else if (act === "fit") fit();
+        else if (act === "edit") openEditor(n);
+        else if (act === "approve") {
+          approve(n);
+          paint();
+        } else if (act === "runNow") {
+          if (n.frame) askRun(n.frame, b);
+          else {
+            runFrom(n);
+            paint();
+            toast("Started.");
+          }
+        } else if (act === "frun") askRun(fid, b);
+        else if (act === "fadd") addNode("agent", fid);
+        else if (act === "fmenu") openFrameMenu(fid, b);
+        else if (act === "fuse") openUse(fid, b);
+        else if (act === "edel") dropEdge(b.dataset.edge);
+        else if (act === "flip") {
+          const x = S.edges.find((x) => x.id === b.dataset.edge),
+            c = byId(x.from);
+          x.label = x.label === "yes" ? "no" : "yes";
+          if (c.status === "done" && c.result === x.label && c.input && !x.n) deliver(x, c.input);
+          paint();
+        } else if (act === "toBox") {
+          const id = cur;
+          go("board");
+          const x = byId(id);
+          if (x) centreOn(x);
+        } else if (act === "putOnBoard") {
+          const x = placeChat(byId(cur));
+          centreOn(x);
+        } else if (act === "send") send();
+        else if (act === "popClose") closePop();
+      });
+      framesEl.addEventListener("input", (e) => {
+        const f = S.frames.find((f) => f.id === e.target.closest("[data-frame]").dataset.frame);
+        f[e.target.dataset.ff] = e.target.value;
+        paintFrames();
+        paintNodes();
+        paintSide();
+      });
+      addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          closePop();
+          addMenu.hidden = true;
+        }
+        if (
+          (e.key === "Delete" || e.key === "Backspace") &&
+          S.sel &&
+          !e.target.closest("input,textarea,select")
+        )
+          dropEdge(S.sel);
+      });
+
+      /* ---------- add and remove things ---------- */
+      function centreWorld() {
+        const r = board.getBoundingClientRect();
+        return toWorld(r.left + r.width / 2, r.top + r.height / 2);
+      }
+      const clashNode = (r) => S.nodes.some((n) => hit(r, rc(n), 14));
+      function grow(f, dh) {
+        const old = f.y + f.h;
+        f.h += dh;
+        for (const o of S.frames)
+          if (o !== f && fr(o).y >= old - 1) {
+            o.y += dh;
+            for (const n of S.nodes) if (n.frame === o.id) n.y += dh;
+          }
+        for (const n of S.nodes) if (!n.frame && n.y >= old - 1) n.y += dh;
+      }
+      function freeIn(f, w, h) {
+        for (let y = f.y + 58; y <= f.y + f.h - h - 14; y += 24)
+          for (let x = f.x + 20; x <= f.x + f.w - w - 20; x += 24)
+            if (!clashNode({ x, y, w, h })) return { x, y };
+        grow(f, h + 34);
+        return { x: f.x + 20, y: f.y + f.h - h - 16 };
+      }
+      function freeOut(w, h) {
+        const c = centreWorld(),
+          cand = [];
+        for (let i = -14; i <= 14; i++) for (let j = -10; j <= 10; j++) cand.push([i * 48, j * 48]);
+        cand.sort((a, b) => Math.hypot(...a) - Math.hypot(...b));
+        for (const [dx, dy] of cand) {
+          const r = { x: Math.round(c.x - w / 2 + dx), y: Math.round(c.y - h / 2 + dy), w, h };
+          if (!clashNode(r) && !S.frames.some((f) => hit(r, fr(f), 16))) return { x: r.x, y: r.y };
+        }
+        const b = bbox();
+        return { x: b.x0, y: Math.round(b.y1 + 40) };
+      }
+      function addNode(type, fid) {
+        const [w, h] = SIZE[type],
+          c = centreWorld(),
+          f = fid ? S.frames.find((f) => f.id === fid) : frameAt(c.x, c.y),
+          p = f ? freeIn(f, w, h) : freeOut(w, h),
+          id = "n" + S.seq++;
+        let n;
+        if (type === "agent") n = mk({ id, ...p, status: "draft" });
+        else if (type === "decision")
+          n = {
+            id,
+            type,
+            ...p,
+            label: "Yes or no?",
+            by: "llm",
+            model: "",
+            command: "",
+            status: "idle",
+            result: null,
+            pass: 0,
+            input: null,
+          };
+        else if (type === "human")
+          n = {
+            id,
+            type,
+            ...p,
+            label: "Check this before it continues",
+            status: "idle",
+            input: null,
+          };
+        else n = { id, type: "start", ...p, kind: "manual", at: "09:00", status: "idle" };
+        n.frame = f ? f.id : null;
+        S.nodes.push(n);
+        paint();
+        const el = NEl.get(n.id).getBoundingClientRect(),
+          br = board.getBoundingClientRect();
+        if (el.left < br.left || el.right > br.right || el.top < br.top || el.bottom > br.bottom)
+          centreOn(n);
+        openEditor(n);
+        toast(
+          f
+            ? "Added inside “" + f.title + "”."
+            : "Added outside any sub-canvas. Drag it into one to make it part of it.",
+        );
+      }
+      function showFrame(f) {
+        const r = board.getBoundingClientRect();
+        S.view.x = Math.max(28, (r.width - f.w * S.view.k) / 2) - f.x * S.view.k;
+        S.view.y = r.height / 2 - (f.y + f.h / 2) * S.view.k;
+        applyView();
+      }
+      function addSub() {
+        commitPop();
+        const b = bbox(),
+          id = "F" + S.seq++,
+          f = {
+            id,
+            title: "New sub-canvas",
+            loc: "~/code/",
+            tint: "blue",
+            x: b.x0,
+            y: Math.round(b.y1 + 70),
+            w: 760,
+            h: 300,
+          };
+        S.frames.push(f);
+        paint();
+        showFrame(f);
+        $("#ft-" + id).select();
+        toast("Sub-canvas added. Name it, set its location, then add boxes with “+ Box”.");
+      }
+      function removeFrame(fid) {
+        const f = S.frames.find((f) => f.id === fid);
+        for (const n of S.nodes)
+          if (n.frame === fid) {
+            if (n.type === "agent" && !n.loc) n.loc = f.loc;
+            n.frame = null;
+          }
+        S.frames = S.frames.filter((x) => x !== f);
+        closePop();
+        paint();
+        toast("Sub-canvas removed. Its boxes and chats are still on the board.");
+      }
+      function dropEdge(id) {
+        S.edges = S.edges.filter((x) => x.id !== id);
+        S.sel = null;
+        paint();
+      }
+      function removeNode(n) {
+        S.nodes = S.nodes.filter((x) => x !== n);
+        S.edges = S.edges.filter((e) => e.from !== n.id && e.to !== n.id);
+        if (hasChat(n)) {
+          if (!n.loc) n.loc = locOf(n);
+          n.frame = null;
+          n.off = true;
+          n.blocked = false;
+          n.dirty = false;
+          n.queue = [];
+          if (n.status === "paused") n.status = "completed";
+          S.other.unshift(n);
+          toast("Box removed. Its chat is still in the list under Other chats.");
+        }
+      }
+      function newThread() {
+        const n = mk({ id: "t" + S.seq++, off: true, status: "ready" });
+        n.msgs = [{ r: "s", t: "New thread. Not on the board." }];
+        S.other.unshift(n);
+        go("chat-" + n.id);
+      }
+
+      /* ---------- export, import, use at another location ---------- */
+      function exportDef(f) {
+        const ns = S.nodes.filter((n) => n.frame === f.id),
+          ids = new Set(ns.map((n) => n.id));
+        return {
+          t3board: 1,
+          kind: "sub-canvas",
+          name: f.title,
+          colour: f.tint,
+          size: [Math.round(f.w), Math.round(f.h)],
+          ...(f.entry ? { entry: true } : {}),
+          nodes: ns.map((n) => {
+            const b = { id: n.id, x: Math.round(n.x - f.x), y: Math.round(n.y - f.y) };
+            if (n.type === "agent")
+              return {
+                ...b,
+                type: "box",
+                name: n.name,
+                prompt: n.prompt,
+                skill: n.skill,
+                model: n.model,
+              };
+            if (n.type === "decision")
+              return {
+                ...b,
+                type: "check",
+                question: n.label,
+                by: n.by,
+                ...(n.by === "command" ? { command: n.command } : { model: n.model }),
+              };
+            if (n.type === "human") return { ...b, type: "approval", label: n.label };
+            return {
+              ...b,
+              type: "start",
+              kind: n.kind,
+              ...(n.kind === "daily" ? { at: n.at } : {}),
+            };
+          }),
+          lines: S.edges
+            .filter((e) => ids.has(e.from) && ids.has(e.to))
+            .map((e) => ({ from: e.from, to: e.to, ...(e.label ? { when: e.label } : {}) })),
+        };
+      }
+      function importDef(def, loc, at, sim) {
+        if (!def || def.kind !== "sub-canvas" || !Array.isArray(def.nodes))
+          throw new Error("This is not an exported sub-canvas.");
+        if (
+          def.nodes.some(
+            (d) =>
+              !d ||
+              typeof d !== "object" ||
+              !["box", "check", "approval", "start"].includes(d.type) ||
+              d.id == null,
+          )
+        )
+          throw new Error(
+            "The export is damaged: every item needs an id and a type of box, check, approval or start.",
+          );
+        if (
+          def.lines != null &&
+          (!Array.isArray(def.lines) || def.lines.some((l) => !l || typeof l !== "object"))
+        )
+          throw new Error("The export is damaged: its lines cannot be read.");
+        const b = bbox(),
+          w = Math.max(620, +def.size?.[0] || 760),
+          h = Math.max(200, +def.size?.[1] || 300);
+        const f = {
+            id: "F" + S.seq++,
+            title: String(def.name || "Imported sub-canvas"),
+            loc,
+            tint: TINTS.includes(def.colour) ? def.colour : "blue",
+            x: at ? at.x : b.x0 + (def.entry ? 150 : 0),
+            y: at ? at.y : Math.round(b.y1 + 70 + (def.entry ? 26 : 0)),
+            w,
+            h,
+            ...(def.entry ? { entry: true } : {}),
+          },
+          map = {};
+        S.frames.push(f);
+        for (const d of def.nodes) {
+          const id = "n" + S.seq++,
+            p = { id, frame: f.id, x: f.x + (+d.x || 20), y: f.y + (+d.y || 60) },
+            o = sim && sim[d.id];
+          map[d.id] = id;
+          if (d.type === "box")
+            S.nodes.push(
+              mk({
+                ...p,
+                name: String(d.name || ""),
+                prompt: String(d.prompt || ""),
+                skill: String(d.skill || ""),
+                model: MODELS.some((m) => m[0] === d.model) ? d.model : "",
+                status: d.prompt ? "ready" : "draft",
+                ...(o ? { acts: o.acts, acts2: o.acts2, outs: o.outs, dur: o.dur } : {}),
+              }),
+            );
+          else if (d.type === "check")
+            S.nodes.push({
+              ...p,
+              type: "decision",
+              label: String(d.question || "Yes or no?"),
+              by: d.by === "command" ? "command" : "llm",
+              model: MODELS.some((m) => m[0] === d.model) ? d.model : "",
+              command: String(d.command || ""),
+              status: "idle",
+              result: null,
+              pass: 0,
+              input: null,
+              ...(o ? { verdicts: o.verdicts, reasons: o.reasons } : {}),
+            });
+          else if (d.type === "approval")
+            S.nodes.push({
+              ...p,
+              type: "human",
+              label: String(d.label || "Approve"),
+              status: "idle",
+              input: null,
+            });
+          else if (d.type === "start")
+            S.nodes.push({
+              ...p,
+              type: "start",
+              kind: ["daily", "bot", "manual"].includes(d.kind) ? d.kind : "manual",
+              at: String(d.at || "09:00"),
+              status: "idle",
+            });
+        }
+        for (const l of def.lines || [])
+          if (map[l.from] && map[l.to])
+            S.edges.push({
+              id: "e" + S.seq++,
+              from: map[l.from],
+              to: map[l.to],
+              n: 0,
+              ...(l.when ? { label: l.when === "no" ? "no" : "yes" } : {}),
+            });
+        return f;
+      }
+      function useAt(f, loc) {
+        let ny = f.y + f.h + 70,
+          moved = true;
+        while (moved) {
+          moved = false;
+          const r = fr({ ...f, y: ny });
+          for (const o of S.frames)
+            if (hit(r, fr(o), 40)) {
+              ny = o.y + o.h + 70 + (f.entry ? 26 : 0);
+              moved = true;
+            }
+          for (const n of S.nodes)
+            if (hit(r, rc(n), 30)) {
+              ny = n.y + SIZE[n.type][1] + 70 + (f.entry ? 26 : 0);
+              moved = true;
+            }
+        }
+        const sim = {};
+        for (const n of S.nodes) if (n.frame === f.id) sim[n.id] = n;
+        const nf = importDef(exportDef(f), loc, { x: f.x, y: ny }, sim);
+        paint();
+        showFrame(nf);
+        toast("Copied to " + loc + ". Press Run on the copy to start it.");
+      }
+
+      /* ---------- popovers ---------- */
+      let popCommit = null,
+        popAnchor = null;
+      function closePop() {
+        pop.hidden = true;
+        pop.className = "";
+        pop.dataset.for = "";
+        popCommit = null;
+        popAnchor = null;
+      }
+      function commitPop() {
+        if (pop.hidden) return;
+        const c = popCommit;
+        if (c) c();
+        else closePop();
+      }
+      function placePop(rect) {
+        pop.hidden = false;
+        const br = board.getBoundingClientRect(),
+          pw = pop.offsetWidth,
+          ph = pop.offsetHeight;
+        let x = rect.right - br.left + 12;
+        if (x + pw > br.width - 8) x = rect.left - br.left - pw - 12;
+        if (x < 8) x = Math.max(8, Math.min(br.width - pw - 8, rect.left - br.left));
+        let y = Math.max(8, Math.min(br.height - ph - 8, rect.top - br.top));
+        pop.style.left = x + "px";
+        pop.style.top = y + "px";
+      }
+      function syncPop() {
+        if (pop.hidden || !popAnchor) return;
+        const el = popAnchor();
+        if (el) placePop(el.getBoundingClientRect());
+      }
+      function openEditor(n) {
+        if (!pop.hidden && pop.dataset.for === n.id) return;
+        commitPop();
+        addMenu.hidden = true;
+        pop.dataset.for = n.id;
+        let h;
+        const one = (s) => esc(String(s).replace(/\s+/g, " ").slice(0, 150));
+        if (n.type === "agent") {
+          const chat = hasChat(n),
+            fl = frameOf(n)?.loc;
+          h = `<h2>${chat ? "Edit box" : "Set up box"}</h2>
+    <label>Name<input id="f-name" value="${esc(n.name)}" placeholder="Optional. Otherwise the first line of the prompt."></label>
+    <label>Prompt<textarea id="f-prompt" rows="4" placeholder="What this box should do. The output of the box before it is added as input.">${esc(n.prompt)}</textarea></label>
+    <label>Skill<input id="f-skill" list="skl" value="${esc(n.skill)}" placeholder="$skill-name" spellcheck="false"><datalist id="skl">${SKILLS.map((s) => `<option value="${s}">`).join("")}</datalist></label>
+    <label>Location<input id="f-loc" value="${esc(n.loc)}" placeholder="${fl ? esc(fl) + " (from the sub-canvas)" : "folder path"}" spellcheck="false"></label>
+    <label>Model<select id="f-model">${modelOpts(n.model)}</select></label>
+    ${chat ? '<p class="pnote">Changes apply to the next run. The chat keeps its history.</p>' : ""}
+    <div class="prow"><button class="btn sm dang" id="f-del">Remove box</button><span class="grow"></span><button class="btn sm" id="f-save">Save</button>${n.status === "working" ? "" : `<button class="btn sm pri" id="f-start">${chat ? "Run again" : "Start chat"}</button>`}</div>`;
+        } else if (n.type === "decision") {
+          h = `<h2>Check</h2><label>Question<input id="f-label" value="${esc(n.label)}"></label>
+    <label>Decided by<select id="f-by"><option value="llm"${n.by === "llm" ? " selected" : ""}>LLM call</option><option value="command"${n.by === "command" ? " selected" : ""}>Command</option></select></label>
+    <label id="f-ml"${n.by === "llm" ? "" : " hidden"}>Model for the call<select id="f-model">${modelOpts(n.model)}</select></label>
+    <label id="f-cl"${n.by === "command" ? "" : " hidden"}>Command<input id="f-cmd" value="${esc(n.command)}" placeholder="npm test" spellcheck="false"></label>
+    <p class="pnote" id="f-how">${n.by === "command" ? "Exit code 0 means yes. Anything else means no." : "The call gets the question and the OUTPUT of the box before it, and answers yes or no."}</p>
+    ${n.input ? `<p class="pnote"><b>Last input</b> from “${esc(n.input.from)}”: ${one(n.input.text)}</p>` : ""}
+    ${n.result ? `<p class="pnote"><b>Last answer:</b> ${n.result}. ${esc(n.reason || "")}</p>` : ""}
+    <p class="pnote">Draw one line for yes and one for no. Click a line label to switch it. Answers in this prototype are simulated.</p>
+    <div class="prow"><button class="btn sm dang" id="f-del">Remove</button><span class="grow"></span><button class="btn sm pri" id="f-save">Save</button></div>`;
+        } else if (n.type === "human") {
+          h = `<h2>Human approval</h2><label>What you are asked<input id="f-label" value="${esc(n.label)}"></label>
+    ${n.input && n.input.text ? `<p class="pnote"><b>Waiting with</b> the output of “${esc(n.input.from)}”: ${one(n.input.text)}</p>` : ""}
+    <div class="prow"><button class="btn sm dang" id="f-del">Remove</button><span class="grow"></span><button class="btn sm pri" id="f-save">Save</button></div>`;
+        } else {
+          h = `<h2>Start</h2><label>Starts<select id="f-kind"><option value="daily"${n.kind === "daily" ? " selected" : ""}>Daily at a time</option><option value="bot"${n.kind === "bot" ? " selected" : ""}>On a bot message</option><option value="manual"${n.kind === "manual" ? " selected" : ""}>Manual</option></select></label>
+    <label id="f-atl"${n.kind === "daily" ? "" : " hidden"}>Time<input id="f-at" type="time" value="${esc(n.at)}"></label>
+    <div class="prow"><button class="btn sm dang" id="f-del">Remove</button><span class="grow"></span><button class="btn sm pri" id="f-save">Save</button></div>`;
+        }
+        pop.innerHTML = h;
+        popAnchor = () => NEl.get(n.id);
+        placePop(NEl.get(n.id).getBoundingClientRect());
+        const first = pop.querySelector(n.type === "agent" ? "#f-prompt" : "input");
+        first && first.focus();
+        const kd = $("#f-kind");
+        if (kd)
+          kd.onchange = () => {
+            $("#f-atl").hidden = kd.value !== "daily";
+            syncPop();
+          };
+        const by = $("#f-by");
+        if (by)
+          by.onchange = () => {
+            $("#f-ml").hidden = by.value !== "llm";
+            $("#f-cl").hidden = by.value !== "command";
+            $("#f-how").textContent =
+              by.value === "command"
+                ? "Exit code 0 means yes. Anything else means no."
+                : "The call gets the question and the OUTPUT of the box before it, and answers yes or no.";
+            syncPop();
+          };
+        const save = () => {
+          if (n.type === "agent") {
+            n.name = $("#f-name").value.trim();
+            n.prompt = $("#f-prompt").value.trim();
+            n.skill = $("#f-skill").value.trim();
+            n.loc = $("#f-loc").value.trim();
+            n.model = $("#f-model").value;
+            if (n.status === "draft" && n.prompt) n.status = "ready";
+            if (n.status === "ready" && !n.prompt) n.status = "draft";
+            if (n.status === "ready" && n.queue.length) n.blocked = true;
+          } else if (n.type === "decision") {
+            n.label = $("#f-label").value.trim() || "Yes or no?";
+            n.command = $("#f-cmd").value.trim();
+            n.by = $("#f-by").value === "command" && n.command ? "command" : "llm";
+            n.model = $("#f-model").value;
+          } else if (n.type === "human") n.label = $("#f-label").value.trim() || "Approve";
+          else {
+            n.kind = $("#f-kind").value;
+            n.at = $("#f-at").value || "09:00";
+          }
+        };
+        const commit = () => {
+          if (S.nodes.includes(n)) save();
+          closePop();
+          paint();
+        };
+        popCommit = commit;
+        $("#f-save").onclick = () => {
+          if (
+            n.type === "decision" &&
+            $("#f-by").value === "command" &&
+            !$("#f-cmd").value.trim()
+          ) {
+            toast("Type the command to run.");
+            $("#f-cmd").focus();
+            return;
+          }
+          commit();
+          if (n.type !== "agent") return;
+          if (!n.prompt) {
+            toast("Add a prompt to start this box.");
+            return;
+          }
+          if (n.status === "ready" && n.queue.length) {
+            startTurn(n);
+            toast("The box before it had already finished, so this chat started now.");
+            paint();
+          }
+        };
+        const st = $("#f-start");
+        if (st)
+          st.onclick = () => {
+            if (n.status === "working") {
+              commit();
+              toast("This chat is already running.");
+              return;
+            }
+            save();
+            if (!n.prompt) {
+              toast("Add a prompt first.");
+              $("#f-prompt").focus();
+              return;
+            }
+            closePop();
+            if (!n.queue.length) {
+              if (n.msgs.length) n.msgs.push({ r: "s", t: "Run again from the board" });
+              Object.assign(n, {
+                tokens: 0,
+                cost: 0,
+                tools: 0,
+                secs: 0,
+                ran: false,
+                rounds: 0,
+                oi: 0,
+                sent: false,
+                dirty: false,
+                output: null,
+              });
+            }
+            startTurn(n);
+            paint();
+            toast("Chat started. It is in the list on the left. Click the box to open it.");
+          };
+        $("#f-del").onclick = () => {
+          closePop();
+          removeNode(n);
+          paint();
+        };
+      }
+      function askRun(fid, btn) {
+        const f = S.frames.find((f) => f.id === fid),
+          run = S.nodes.filter((n) => n.frame === fid && n.status === "working").length;
+        const go2 = () => {
+          closePop();
+          const ok = runFrame(fid);
+          paint();
+          toast(
+            ok
+              ? "Started every line in “" + f.title + "” from the beginning."
+              : "Nothing started yet: the first box is waiting for a box outside this sub-canvas.",
+          );
+        };
+        commitPop();
+        if (!run) {
+          go2();
+          return;
+        }
+        pop.dataset.for = "";
+        pop.innerHTML = `<h2>Run “${esc(f.title)}” from the beginning?</h2><p class="pnote">${run} chat${run > 1 ? "s are" : " is"} still working here. Running from the beginning stops ${run > 1 ? "them" : "it"} and resets the numbers on every box. The chats keep their history.</p><div class="prow"><span class="grow"></span><button class="btn sm" data-act="popClose">Cancel</button><button class="btn sm pri" id="f-run">Stop and run</button></div>`;
+        placePop(btn.getBoundingClientRect());
+        $("#f-run").onclick = go2;
+        $("#f-run").focus();
+      }
+      function openFrameMenu(fid, btn) {
+        const f = S.frames.find((f) => f.id === fid);
+        commitPop();
+        addMenu.hidden = true;
+        pop.dataset.for = "";
+        pop.innerHTML = `<h2>${esc(f.title)}</h2><label>Colour<span class="sw">${TINTS.map((t) => `<button class="frame ${t}${t === f.tint ? " on" : ""}" style="position:static" data-tint="${t}" title="${t === "plain" ? "white" : t}" aria-label="${t === "plain" ? "white" : t}"></button>`).join("")}</span></label>
+  <button class="mi" id="m-exp">Export…</button><button class="mi" id="m-use">Use at another location…</button><button class="mi dang" id="m-del">Remove sub-canvas</button>`;
+        placePop(btn.getBoundingClientRect());
+        pop.querySelectorAll("[data-tint]").forEach(
+          (b) =>
+            (b.onclick = () => {
+              f.tint = b.dataset.tint;
+              pop.querySelectorAll("[data-tint]").forEach((x) => x.classList.toggle("on", x === b));
+              paint();
+            }),
+        );
+        $("#m-exp").onclick = () => openExport(f, btn);
+        $("#m-use").onclick = () => openUse(fid, btn);
+        $("#m-del").onclick = () => removeFrame(fid);
+      }
+      function openExport(f, btn) {
+        closePop();
+        pop.className = "wide";
+        pop.innerHTML = `<h2>Export “${esc(f.title)}”</h2><p class="pnote">Boxes, checks, approvals, starts and lines. No location, no chats, no numbers: the location is chosen when it is imported. In the app this is a file you save and share.</p><textarea class="code" id="f-json" readonly spellcheck="false" aria-label="Exported sub-canvas">${esc(JSON.stringify(exportDef(f), null, 1))}</textarea><div class="prow"><span class="grow"></span><button class="btn sm" data-act="popClose">Close</button><button class="btn sm pri" id="f-copy">Copy</button></div>`;
+        placePop(btn.getBoundingClientRect());
+        $("#f-copy").onclick = () => {
+          const t = $("#f-json");
+          t.select();
+          try {
+            navigator.clipboard.writeText(t.value).then(
+              () => toast("Copied. Paste it into Import, here or on another machine."),
+              () => toast("Select all is on. Press Ctrl or Cmd + C to copy."),
+            );
+          } catch (e) {
+            toast("Select all is on. Press Ctrl or Cmd + C to copy.");
+          }
+        };
+      }
+      function openImport(text, btn) {
+        commitPop();
+        addMenu.hidden = true;
+        pop.className = "wide";
+        pop.dataset.for = "";
+        pop.innerHTML = `<h2>Import a sub-canvas</h2><label>Exported sub-canvas<textarea class="code" id="f-json" spellcheck="false" placeholder="Paste an exported sub-canvas here.">${esc(text || "")}</textarea></label><label>Or choose a file<input type="file" id="f-file" accept=".json,application/json,text/plain"></label><label>Location to run it at<input id="f-newloc" value="~/code/" spellcheck="false"></label><p class="perr" id="f-err" hidden></p><div class="prow"><span class="grow"></span><button class="btn sm" data-act="popClose">Cancel</button><button class="btn sm pri" id="f-imp">Import</button></div>`;
+        placePop((btn || $("#addBtn")).getBoundingClientRect());
+        const err = (m) => {
+          const e = $("#f-err");
+          e.textContent = m;
+          e.hidden = false;
+          syncPop();
+        };
+        $("#f-file").onchange = (e) => {
+          const fl = e.target.files[0];
+          if (!fl) return;
+          const rd = new FileReader();
+          rd.onload = () => {
+            $("#f-json").value = String(rd.result);
+          };
+          rd.readAsText(fl);
+        };
+        $("#f-imp").onclick = () => {
+          const loc = $("#f-newloc").value.trim();
+          let def;
+          try {
+            def = JSON.parse($("#f-json").value);
+          } catch (e) {
+            return err(
+              "That text is not a valid export. Paste the whole export, from the first { to the last }.",
+            );
+          }
+          if (!loc || loc === "~/code/") return err("Type the folder to run it at.");
+          let f;
+          try {
+            f = importDef(def, loc);
+          } catch (e) {
+            return err(e.message);
+          }
+          closePop();
+          paint();
+          showFrame(f);
+          toast("Imported “" + f.title + "” at " + loc + ". Press Run to start it.");
+        };
+        (text ? $("#f-newloc") : $("#f-json")).focus();
+      }
+      function openUse(fid, btn) {
+        const f = S.frames.find((f) => f.id === fid);
+        commitPop();
+        addMenu.hidden = true;
+        pop.dataset.for = "";
+        pop.innerHTML = `<h2>Use “${esc(f.title)}” at another location</h2><label>Location<input id="f-newloc" value="~/code/" spellcheck="false"></label><p class="pnote">Copies every box and line. Nothing starts until you press Run on the copy.</p><div class="prow"><span class="grow"></span><button class="btn sm" data-act="popClose">Cancel</button><button class="btn sm pri" id="f-use">Create copy</button></div>`;
+        placePop(btn.getBoundingClientRect());
+        const i = $("#f-newloc");
+        i.focus();
+        i.setSelectionRange(i.value.length, i.value.length);
+        const doit = () => {
+          const loc = i.value.trim();
+          if (!loc || loc === "~/code/") {
+            toast("Type the folder to use.");
+            i.focus();
+            return;
+          }
+          closePop();
+          useAt(f, loc);
+        };
+        $("#f-use").onclick = doit;
+        i.onkeydown = (e) => {
+          if (e.key === "Enter") doit();
+        };
+      }
+
+      /* ---------- chat page ---------- */
+      let cur = null,
+        chatSig = "",
+        chatShown = null;
+      const drafts = {};
+      function paintChat() {
+        const n = byId(cur);
+        if (!n) {
+          go("board");
+          return;
+        }
+        const f = frameOf(n),
+          m = modelOf(n.model);
+        const cr = `<button data-act="toBoard">Board</button><i>/</i>${n.off ? '<span class="cmid" style="color:var(--mfg);white-space:nowrap">Not on the board</span>' : `<button class="cmid" data-act="toBox" title="Show this box on the board">${esc(f ? f.title : "Loose box")}</button>`}<i class="cmid">/</i><b>${esc(title(n))}</b>`;
+        if ($("#crumb")._h !== cr) {
+          $("#crumb")._h = cr;
+          $("#crumb").innerHTML = cr;
+        }
+        $("#cst").innerHTML =
+          `<span class="pill ${pillClass(n)}">${statusLabel(n)}</span><span class="tag opt">${fmtTok(n.tokens)} / ${fmtTok(n.max)} tokens</span><span class="tag opt">${fmtCost(n.cost)}</span><span class="tag opt">${fmtTime(n.secs)}</span>`;
+        const sg = cur + JSON.stringify(n.msgs) + n.off;
+        if (sg !== chatSig) {
+          chatSig = sg;
+          const sc = $("#cscroll"),
+            stick = chatShown !== cur || sc.scrollHeight - sc.scrollTop - sc.clientHeight < 90;
+          chatShown = cur;
+          let lastOut = -1;
+          n.msgs.forEach((x, i) => {
+            if (x.r === "a" && x.out) lastOut = i;
+          });
+          $("#timeline").innerHTML = n.msgs
+            .map((x, i) =>
+              x.r === "s"
+                ? `<div class="msys">${esc(x.t)}</div>`
+                : x.r === "u"
+                  ? `<div class="mu${x.from ? " line" : ""}">${x.from ? `<span class="mfrom">From “${esc(x.from)}” on the board</span>` : ""}${esc(x.t)}${x.input ? `<span class="minput"><b>Input from “${esc(x.input.from)}”</b>${esc(x.input.text)}</span>` : ""}</div>`
+                  : `<div class="ma">${x.log.length ? `<div class="mlog">${x.log.map((l) => `<span>${esc(l)}</span>`).join("")}</div>` : ""}${x.live ? '<span class="mlive"><span class="dot running"></span>Working</span>' : x.t ? `<span>${esc(x.t)}</span>` : ""}${i === lastOut && !n.off ? `<div class="mout"><b>OUTPUT</b>${x.to && x.to.length ? "Sent to " + x.to.map(esc).join(", ") + "." : "This is what a line from this box carries."}</div>` : ""}</div>`,
+            )
+            .join("");
+          if (stick) sc.scrollTop = sc.scrollHeight;
+        }
+        const fresh = n.off && !n.prompt;
+        const row =
+          (fresh
+            ? `<select id="t-model" aria-label="Model">${modelOpts(n.model)}</select><input id="t-loc" aria-label="Location" placeholder="folder path" spellcheck="false" value="${esc(n.loc)}">`
+            : `<span class="chip" title="${esc(m[2] || "Project default model")}">${esc(m[1])}</span>${n.skill ? `<span class="chip mono">${esc(n.skill)}</span>` : ""}<span class="chip mono">${esc(locText(n))}</span>`) +
+          `<span class="grow"></span>${n.off && !fresh ? '<button class="btn sm" data-act="putOnBoard" title="Or drag this chat from the list onto the board">Put on the board</button>' : ""}<button class="btn sm pri" data-act="send">Send</button>`;
+        const key = fresh ? "fresh" + cur : row;
+        if ($("#crow")._h !== key) {
+          $("#crow")._h = key;
+          $("#crow").innerHTML = row;
+        }
+        $("#msg").placeholder = fresh
+          ? "Type the first message for this agent"
+          : "Type a follow-up for this agent";
+      }
+      $("#crow").addEventListener("input", (e) => {
+        const n = byId(cur);
+        if (!n) return;
+        if (e.target.id === "t-model") n.model = e.target.value;
+        if (e.target.id === "t-loc") n.loc = e.target.value.trim();
+      });
+      function send() {
+        const i = $("#msg"),
+          t = i.value.trim();
+        if (!t) {
+          i.focus();
+          return;
+        }
+        const n = byId(cur);
+        followUp(n, t);
+        i.value = "";
+        drafts[cur] = "";
+        chatShown = null;
+        paint();
+        i.focus();
+      }
+      $("#msg").addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          send();
+        }
+      });
+
+      /* ---------- routing ---------- */
+      let curHash = null;
+      function go(h) {
+        curHash = h;
+        try {
+          if (location.hash.slice(1) !== h) location.hash = h;
+        } catch (e) {}
+        routeTo();
+      }
+      function routeTo() {
+        commitPop();
+        const h = curHash ?? location.hash.slice(1),
+          id = h.startsWith("chat-") ? h.slice(5) : null,
+          n = id && byId(id),
+          next = n && hasChat(n) ? id : null;
+        if (cur) drafts[cur] = $("#msg").value;
+        if (next !== cur) {
+          cur = next;
+          $("#msg").value = cur ? drafts[cur] || "" : "";
+        }
+        chatSig = "";
+        $("#vBoard").hidden = !!cur;
+        $("#vChat").hidden = !cur;
+        addMenu.hidden = true;
+        if (cur) $("#toast").classList.remove("on");
+        paint();
+        if (cur) $("#msg").focus();
+        else if (!S.view) fit();
+        else applyView();
+      }
+      addEventListener("hashchange", () => {
+        const h = location.hash.slice(1);
+        if (h !== curHash) {
+          curHash = h;
+          routeTo();
+        }
+      });
+      let toastT;
+      function toast(t) {
+        const el = $("#toast");
+        el.textContent = t;
+        el.classList.add("on");
+        clearTimeout(toastT);
+        toastT = setTimeout(() => el.classList.remove("on"), 4200);
+      }
+
+      function boot(d) {
+        try {
+          if (d && d.v === 2 && d.nodes && d.frames && d.edges && d.other) {
+            S = d;
+            S.view = null;
+          } else seed();
+        } catch (e) {
+          seed();
+        }
+        routeTo();
+        setInterval(tick, 1000);
+      }
+      try {
+        window.claude?.hot?.snapshot?.(() => S);
+      } catch (e) {}
+      if (window.claude?.hot?.ready) window.claude.hot.ready(boot);
+      else boot(window.claude?.hot?.data);
+    </script>
+  </body>
+</html>
