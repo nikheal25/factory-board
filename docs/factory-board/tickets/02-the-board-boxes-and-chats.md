@@ -1,7 +1,7 @@
 # 02 The Board, its Boxes and their chats
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 01
 
 ## Outcome the owner can use when this is merged
@@ -65,3 +65,30 @@ R1 to R7, R13, R15 to R19, R21. Part of R8: nothing on the Board needs a reload.
 ## Resolving
 
 Follow the Tracker note in `map.md`: set `Status: claimed` before any work; when done append `## Answer`, set `Status: resolved`, and add one line under "Decisions so far" in `map.md`. If the owner's words and T3 Code's native behaviour do not determine something, set `Status: blocked-on-owner`, write one plain question with one example, and stop.
+
+## Answer
+
+Built on `board/02-the-board-boxes-and-chats`, one pull request into `main` of the fork. The pull request walks the "Done when" list and names every T3 Code feature used, with its file and symbol.
+
+**Facts later tickets need**
+
+- The Board is one file, `board.json`, in the server's state directory, beside settings and keybindings. It is not in SQLite, because a fork migration would take a number that upstream will use.
+- Wire types are in `packages/contracts/src/board.ts`. Every change is a `BoardOperation`. One pure reducer, `applyBoardOperation` in `packages/shared/src/board.ts`, is run by the server and by each client. A new kind of change is a new operation and a new case in that reducer.
+- The server is `apps/server/src/board/BoardService.ts`. The methods are `board.subscribe` (a snapshot, then each accepted batch), `board.apply` and `board.addChats`. `Board.revision` goes up by one for each batch that changes the Board, and clients use it to stay in step.
+- A Box with a chat has `threadId`. A Box that was asked to start has `startingThreadId` until T3 Code answers. Starting is: `box.claimStart`, then T3 Code's own launch with ids made from the thread id (`boxStartIds`), then `box.setThread`, or `box.releaseStart` when T3 Code made no thread. The chat is asked for once even if the answer is lost.
+- A Box with a chat shows the chat. Its prompt, skill, location and model cannot be changed once it has a chat or was asked to start. One chat is one Box.
+- A Box is inside a Sub-canvas when its centre is inside it (`subCanvasOfBox` in `packages/client-runtime/src/board/boardCanvas.logic.ts`). Nothing is stored for it. Moving a Sub-canvas moves its Boxes. Removing one leaves them on the Board.
+- Client logic is in `packages/client-runtime/src/board/`. The page is in `apps/web/src/components/board/`. The canvas is written by hand with CSS transforms and pointer events. No dependency was added.
+- The relation between a chat and the Board is T3 Code's thread group "Board" (`BOARD_THREAD_GROUP`). It is seen in the left list only when Settings, Labs, "Thread groups" is on.
+- A Box reads its numbers from `getThreadProjection` with only the provider threads and provider turns, again each time the chat adds an item or its turn changes state.
+
+**Found, not decided**
+
+- For Claude Code and Codex, T3 Code records tokens and duration for a chat, and no cost or tool-use count. The Box shows the numbers T3 Code has and leaves the others out. Replay (dev) reports no tokens.
+- The owner's words do not say what a Box does when its chat is deleted or archived in T3 Code. Today the Box stays and shows the prompt it stored. Nothing was built for this case.
+- The zoom has no smallest or largest value, and a Sub-canvas has no smallest size, because none was asked for (R22).
+
+**Not done**
+
+- Mobile and the MCP tools: not requested by the owner (`spec.md` section 4).
+- No upstream test was skipped, weakened or deleted.

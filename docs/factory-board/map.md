@@ -23,6 +23,7 @@ The Board works inside this fork of T3 Code, on the `main` branch: requirements 
 <!-- one line per resolved ticket: [ticket title](link): gist -->
 
 - [01 Guardrails and quality standards](./tickets/01-guardrails-and-quality-standards.md): standards A to I are in `AGENTS.md`, two git hooks check commit titles and pushes, CI runs on GitHub's runners, and every pull request goes to `main` (no `dev` branch).
+- [02 The Board, its Boxes and their chats](./tickets/02-the-board-boxes-and-chats.md): the Board is one `board.json` file changed by operations through one shared reducer, a Box is a real T3 thread that is asked for once, the canvas is hand-written with no dependency, and the chat's relation to the Board is the thread group "Board".
 
 ## Not yet specified
 
