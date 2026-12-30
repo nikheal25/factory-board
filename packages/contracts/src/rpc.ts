@@ -499,6 +499,16 @@ import {
   ScheduledTaskMutationResult,
 } from "./scheduledTask.ts";
 import {
+  BoardAddChatsInput,
+  BoardAddChatsResult,
+  BoardApplyInput,
+  BoardApplyResult,
+  BoardChatReadError,
+  BoardStorageError,
+  BoardStreamItem,
+  BoardSubscribeInput,
+} from "./board.ts";
+import {
   HomeWidgetApplyEditsInput,
   HomeWidgetApplyEditsResult,
   HomeWidgetDeleteInput,
@@ -724,6 +734,9 @@ export const WS_METHODS = {
   workflowsDeleteDefinition: "workflows.deleteDefinition",
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
+  boardSubscribe: "board.subscribe",
+  boardApply: "board.apply",
+  boardAddChats: "board.addChats",
   homeWidgetsSubscribe: "homeWidgets.subscribe",
   homeWidgetsDelete: "homeWidgets.delete",
   homeWidgetsApplyEdits: "homeWidgets.applyEdits",
@@ -2727,6 +2740,25 @@ const WsScheduledTasksRotateWebhookTokenRpc = Rpc.make(
   },
 );
 
+const WsBoardSubscribeRpc = Rpc.make(WS_METHODS.boardSubscribe, {
+  payload: BoardSubscribeInput,
+  success: BoardStreamItem,
+  error: Schema.Union([BoardStorageError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsBoardApplyRpc = Rpc.make(WS_METHODS.boardApply, {
+  payload: BoardApplyInput,
+  success: BoardApplyResult,
+  error: Schema.Union([BoardStorageError, EnvironmentAuthorizationError]),
+});
+
+const WsBoardAddChatsRpc = Rpc.make(WS_METHODS.boardAddChats, {
+  payload: BoardAddChatsInput,
+  success: BoardAddChatsResult,
+  error: Schema.Union([BoardStorageError, BoardChatReadError, EnvironmentAuthorizationError]),
+});
+
 const WsHomeWidgetsSubscribeRpc = Rpc.make(WS_METHODS.homeWidgetsSubscribe, {
   payload: HomeWidgetListInput,
   success: HomeWidgetListResult,
@@ -2916,6 +2948,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsSaveDefinitionRpc,
   WsWorkflowsDeleteDefinitionRpc,
   WsScheduledTasksSubscribeRpc,
+  WsBoardSubscribeRpc,
+  WsBoardApplyRpc,
+  WsBoardAddChatsRpc,
   WsHomeWidgetsSubscribeRpc,
   WsHomeWidgetsDeleteRpc,
   WsHomeWidgetsApplyEditsRpc,

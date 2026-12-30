@@ -198,6 +198,7 @@
     "./inlineSkills": "./src/inlineSkills.ts",
     "./mcpApp": "./src/mcpApp.ts",
     "./atomicWrite": "./src/atomicWrite.ts",
+    "./board": "./src/board.ts",
     "./mcpResponsePayloads": "./src/mcpResponsePayloads.ts",
     "./PtyAdapter": "./src/PtyAdapter.ts",
     "./markdownMath": "./src/markdownMath.ts",
