@@ -36,6 +36,7 @@ import {
 import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
+import { toastManager } from "../ui/toast";
 import { useApplyBoard } from "./useBoard";
 
 /** What the Box dialog was opened for: a new Box at a point of the Board, or a Box to edit. */
@@ -68,6 +69,7 @@ export function BoardBoxDialog(props: {
   const apply = useApplyBoard(environmentId);
   const opened: BoxDraft = request.mode === "edit" ? request.box : EMPTY_DRAFT;
   const [draft, setDraft] = useState<BoxDraft>(opened);
+  const [saving, setSaving] = useState(false);
 
   const settings = useEnvironmentSettings(environmentId);
   const providers = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
@@ -124,26 +126,38 @@ export function BoardBoxDialog(props: {
           })),
         ];
 
-  const save = () => {
+  const save = async () => {
     const next: BoxDraft = { ...draft, model: selection };
-    if (request.mode === "add") {
-      void apply([
-        {
-          type: "box.add",
-          box: { id: BoardBoxId.make(randomUUID()), ...request.at, ...next, threadId: null },
-        },
-      ]);
-    } else {
-      // Only what was changed is sent, so a change another client made meanwhile is kept.
-      const update: BoardOperation = {
-        type: "box.update",
-        id: request.box.id,
-        ...(next.prompt === opened.prompt ? {} : { prompt: next.prompt }),
-        ...(next.skill === opened.skill ? {} : { skill: next.skill }),
-        ...(next.location === opened.location ? {} : { location: next.location }),
-        ...(sameModel(next.model, opened.model) ? {} : { model: next.model }),
-      };
-      void apply([update]);
+    // Only what was changed is sent, so a change another client made meanwhile is kept.
+    const changes = {
+      ...(next.prompt === opened.prompt ? {} : { prompt: next.prompt }),
+      ...(next.skill === opened.skill ? {} : { skill: next.skill }),
+      ...(next.location === opened.location ? {} : { location: next.location }),
+      ...(sameModel(next.model, opened.model) ? {} : { model: next.model }),
+    };
+    const operation: BoardOperation =
+      request.mode === "add"
+        ? {
+            type: "box.add",
+            box: { id: BoardBoxId.make(randomUUID()), ...request.at, ...next, threadId: null },
+          }
+        : { type: "box.update", id: request.box.id, ...changes };
+    if (request.mode === "edit" && Object.keys(changes).length === 0) {
+      onClose();
+      return;
+    }
+    setSaving(true);
+    const applied = await apply([operation]);
+    setSaving(false);
+    // What was typed stays open until the Board holds it, so a refused change loses no text.
+    if (applied === null) return;
+    if (applied[0] !== true && request.mode === "edit") {
+      toastManager.add({
+        type: "error",
+        title: gt`The Box was not changed`,
+        description: gt`It was started or removed on another client.`,
+      });
+      return;
     }
     onClose();
   };
@@ -160,7 +174,7 @@ export function BoardBoxDialog(props: {
           className="flex min-h-0 flex-col"
           onSubmit={(event) => {
             event.preventDefault();
-            save();
+            void save();
           }}
         >
           <DialogHeader>
@@ -300,7 +314,9 @@ export function BoardBoxDialog(props: {
             <Button type="button" variant="outline" onClick={onClose}>
               <T>Cancel</T>
             </Button>
-            <Button type="submit">{request.mode === "add" ? gt`Add Box` : gt`Save`}</Button>
+            <Button type="submit" disabled={saving}>
+              {request.mode === "add" ? gt`Add Box` : gt`Save`}
+            </Button>
           </DialogFooter>
         </form>
       </DialogPopup>
