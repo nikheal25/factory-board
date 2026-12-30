@@ -1,3 +1,17 @@
+# Factory Board fork: read this first
+
+This repository is a fork of T3 Code that adds the Factory Board. It is unofficial and is not affiliated with T3 Tools, Inc.
+
+Before any work:
+
+1. Read `docs/factory-board/map.md`. It names the destination, the rules and where the tickets are.
+2. Read `docs/factory-board/owner-words.md`. It is the authority for every requirement. Nothing outside it is a requirement.
+3. Work one ticket per session from `docs/factory-board/tickets/`: the lowest-numbered one that is open, unblocked and unclaimed. Ticket 01 comes before everything.
+
+Work happens on branches cut from `dev`. Never commit to `main` or directly to `dev`, and never push or open a pull request to `pingdotgg/t3code`.
+
+Everything below this section is upstream T3 Code guidance. It applies unless this section or a ticket says otherwise.
+
 # T3 Code
 
 T3 Code is a minimal GUI for coding agents. A Node WebSocket server connects web, desktop, and mobile clients to provider CLIs and SDKs.
