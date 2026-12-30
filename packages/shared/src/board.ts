@@ -5,7 +5,7 @@ import type { Board, BoardBox, BoardOperation, BoardSubCanvas } from "@t3tools/c
 // the stored Board and every client's Board cannot drift apart.
 
 /** A Board with nothing on it: what a server has before anything is added. */
-export const EMPTY_BOARD: Board = { subCanvases: [], boxes: [] };
+export const EMPTY_BOARD: Board = { revision: 0, subCanvases: [], boxes: [] };
 
 /** Copies the keys that are present in `patch` over `target`, or returns `target` when none differs. */
 function patched<T extends object>(target: T, patch: Partial<T>): T {
@@ -57,16 +57,32 @@ function updateBox(board: Board, id: BoardBox["id"], update: (box: BoardBox) => 
   return next === current ? board : { ...board, boxes: replaceAt(board.boxes, index, next) };
 }
 
-// spec.md section 2: a Box is one T3 thread. A chat that is already a Box cannot become a second one.
-function chatIsABox(board: Board, threadId: BoardBox["threadId"]): boolean {
-  return threadId !== null && board.boxes.some((box) => box.threadId === threadId);
+// spec.md section 2: a Box is one T3 thread. A chat that is a Box, or that a Box has asked T3 Code
+// to start, cannot become another Box.
+function chatIsAnotherBox(
+  board: Board,
+  threadId: BoardBox["threadId"],
+  boxId: BoardBox["id"] | null,
+): boolean {
+  return (
+    threadId !== null &&
+    board.boxes.some(
+      (box) => box.id !== boxId && (box.threadId === threadId || box.startingThreadId === threadId),
+    )
+  );
+}
+
+// R4: a Box is its chat. Once the chat exists, or T3 Code was asked to start it, the prompt, skill,
+// location and model are what that chat started with and no longer change.
+function boxContentIsSet(box: BoardBox): boolean {
+  return box.threadId !== null || box.startingThreadId !== undefined;
 }
 
 /**
- * Applies one operation and returns the Board after it. The same `board` object comes back when the
- * operation changes nothing: its target is gone or already has those values, the id it adds is
- * taken, or the chat it sets is already another Box. Callers compare by identity to see a change.
- * Entries the operation does not touch keep their identity, so a client redraws only what changed.
+ * Applies one operation and returns the Board after it. The same `board` object comes back when
+ * the operation changes nothing: its target is gone, already has those values or is not in the
+ * state the operation needs, or its id or chat is taken. Callers compare by identity to see a
+ * change. Entries it does not touch keep their identity, so a client redraws only what changed.
  */
 export function applyBoardOperation(board: Board, operation: BoardOperation): Board {
   switch (operation.type) {
@@ -83,30 +99,60 @@ export function applyBoardOperation(board: Board, operation: BoardOperation): Bo
     }
     case "box.add":
       return board.boxes.some((box) => box.id === operation.box.id) ||
-        chatIsABox(board, operation.box.threadId)
+        chatIsAnotherBox(board, operation.box.threadId, null)
         ? board
         : { ...board, boxes: [...board.boxes, operation.box] };
     case "box.update": {
-      const { type: _type, id, ...patch } = operation;
-      return updateBox(board, id, (box) => patched(box, patch));
+      const {
+        type: _type,
+        id,
+        prompt: _prompt,
+        skill: _skill,
+        location: _location,
+        model: _model,
+        ...place
+      } = operation;
+      const { type: _sameType, id: _sameId, ...patch } = operation;
+      return updateBox(board, id, (box) => patched(box, boxContentIsSet(box) ? place : patch));
     }
     case "box.remove": {
       // Only the Box goes. Its chat is a T3 thread and is not the Board's to remove.
       const boxes = board.boxes.filter((box) => box.id !== operation.id);
       return boxes.length === board.boxes.length ? board : { ...board, boxes };
     }
-    case "box.setThread":
-      return chatIsABox(board, operation.threadId)
+    case "box.claimStart": {
+      const { type: _type, id, threadId, ...content } = operation;
+      return chatIsAnotherBox(board, threadId, id)
         ? board
-        : updateBox(board, operation.id, (box) =>
-            box.threadId === operation.expectedThreadId && box.threadId !== operation.threadId
-              ? { ...box, threadId: operation.threadId }
-              : box,
+        : updateBox(board, id, (box) =>
+            boxContentIsSet(box) || patched(box, content) !== box
+              ? box
+              : { ...box, startingThreadId: threadId },
           );
+    }
+    case "box.releaseStart":
+      return updateBox(board, operation.id, (box) => {
+        if (box.startingThreadId !== operation.threadId) return box;
+        const { startingThreadId: _startingThreadId, ...released } = box;
+        return released;
+      });
+    case "box.setThread":
+      return chatIsAnotherBox(board, operation.threadId, operation.id)
+        ? board
+        : updateBox(board, operation.id, (box) => {
+            const { startingThreadId, ...started } = box;
+            const startedElsewhere =
+              startingThreadId !== undefined && startingThreadId !== operation.threadId;
+            if (box.threadId !== null || startedElsewhere) return box;
+            return { ...started, threadId: operation.threadId };
+          });
   }
 }
 
-/** Applies operations in order. `applied[i]` says whether `operations[i]` changed the Board. */
+/**
+ * Applies operations in order. `applied[i]` says whether `operations[i]` changed the Board. A batch
+ * that changes the Board raises its revision by one.
+ */
 export function applyBoardOperations(
   board: Board,
   operations: ReadonlyArray<BoardOperation>,
@@ -118,5 +164,8 @@ export function applyBoardOperations(
     applied.push(next !== current);
     current = next;
   }
-  return { board: current, applied };
+  return {
+    board: current === board ? board : { ...current, revision: board.revision + 1 },
+    applied,
+  };
 }

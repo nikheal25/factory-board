@@ -77,6 +77,17 @@ const box: BoardBox = {
   threadId: null,
 };
 
+const claimStart = (threadId: ThreadId) =>
+  ({
+    type: "box.claimStart",
+    id: box.id,
+    threadId,
+    prompt: box.prompt,
+    skill: box.skill,
+    location,
+    model,
+  }) as const;
+
 describe("BoardService", () => {
   it.effect("R2: the Board is the same after a server restart", () =>
     Effect.gen(function* () {
@@ -92,7 +103,7 @@ describe("BoardService", () => {
 
       const restarted = yield* withBoard(snapshot);
 
-      assert.deepStrictEqual(restarted, { subCanvases: [subCanvas], boxes: [box] });
+      assert.deepStrictEqual(restarted, { revision: 1, subCanvases: [subCanvas], boxes: [box] });
     }).pipe(Effect.provide(layerState)),
   );
 
@@ -118,35 +129,55 @@ describe("BoardService", () => {
 
         const items: ReadonlyArray<BoardStreamItem> = yield* Fiber.join(received);
         assert.deepStrictEqual(items, [
-          { type: "snapshot", board: { subCanvases: [], boxes: [] } },
-          { type: "operations", operations: [{ type: "subCanvas.add", subCanvas }] },
-          { type: "operations", operations: [{ type: "box.add", box }] },
+          { type: "snapshot", board: { revision: 0, subCanvases: [], boxes: [] } },
+          { type: "operations", operations: [{ type: "subCanvas.add", subCanvas }], revision: 1 },
+          { type: "operations", operations: [{ type: "box.add", box }], revision: 2 },
         ]);
       }),
     ).pipe(Effect.provide(layerState)),
   );
 
-  it.effect("R7: only the first of two starts gives a Box its chat", () =>
+  it.effect("R4: only the first of two starts of a Box is asked of T3 Code", () =>
     withBoard(
       Effect.gen(function* () {
         const board = yield* BoardService.BoardService;
         yield* board.apply([{ type: "box.add", box }]);
-        const start = (threadId: string) =>
-          board.apply([
-            {
-              type: "box.setThread",
-              id: box.id,
-              expectedThreadId: null,
-              threadId: ThreadId.make(threadId),
-            },
-          ]);
+        const claim = (threadId: string) => board.apply([claimStart(ThreadId.make(threadId))]);
 
-        const first = yield* start("thread-1");
-        const second = yield* start("thread-2");
+        const first = yield* claim("thread-1");
+        const second = yield* claim("thread-2");
 
         assert.deepStrictEqual(first.applied, [true]);
         assert.deepStrictEqual(second.applied, [false]);
-        assert.strictEqual((yield* snapshot).boxes[0]?.threadId, "thread-1");
+        assert.strictEqual((yield* snapshot).boxes[0]?.startingThreadId, "thread-1");
+      }),
+    ).pipe(Effect.provide(layerState)),
+  );
+
+  it.effect("R4: a start that made no chat is taken back, and the Box can start afresh", () =>
+    withBoard(
+      Effect.gen(function* () {
+        const board = yield* BoardService.BoardService;
+        const threadId = ThreadId.make("thread-never-made");
+        yield* board.apply([{ type: "box.add", box }, claimStart(threadId)]);
+
+        const released = yield* board.apply([{ type: "box.releaseStart", id: box.id, threadId }]);
+
+        assert.deepStrictEqual(released.applied, [true]);
+        assert.deepStrictEqual((yield* snapshot).boxes, [box]);
+      }),
+    ).pipe(Effect.provide(layerState)),
+  );
+
+  it.effect("R4: a start that T3 Code did make is not taken back: the Box is that chat", () =>
+    withBoard(
+      Effect.gen(function* () {
+        const board = yield* BoardService.BoardService;
+        yield* board.apply([{ type: "box.add", box }, claimStart(existingChat)]);
+
+        yield* board.apply([{ type: "box.releaseStart", id: box.id, threadId: existingChat }]);
+
+        assert.deepStrictEqual((yield* snapshot).boxes, [{ ...box, threadId: existingChat }]);
       }),
     ).pipe(Effect.provide(layerState)),
   );

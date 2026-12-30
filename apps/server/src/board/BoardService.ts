@@ -35,7 +35,10 @@ export class BoardService extends Context.Service<
   {
     /** The whole Board once, then every accepted batch of operations, for as long as it is read. */
     readonly subscribe: () => Stream.Stream<BoardStreamItem, BoardStorageError>;
-    /** Applies the operations in order, stores the result and tells every subscriber. */
+    /**
+     * Applies the operations in order, stores the result and tells every subscriber. R4: a start
+     * is taken back only when T3 Code has no such thread; when it has, the Box becomes that chat.
+     */
     readonly apply: (
       operations: ReadonlyArray<BoardOperation>,
     ) => Effect.Effect<BoardApplyResult, BoardStorageError>;
@@ -61,7 +64,7 @@ const make = Effect.gen(function* () {
   // a file that cannot be decoded is never overwritten with an empty Board.
   const state = yield* SynchronizedRef.make(Option.none<Board>());
   // Every subscriber must see every batch, in order, or its Board would differ from the stored one.
-  const changes = yield* PubSub.unbounded<ReadonlyArray<BoardOperation>>();
+  const changes = yield* PubSub.unbounded<Extract<BoardStreamItem, { type: "operations" }>>();
 
   const readStored = Effect.fn("BoardService.readStored")(function* () {
     const raw = yield* fs.readFileString(boardPath).pipe(
@@ -96,18 +99,40 @@ const make = Effect.gen(function* () {
     Effect.map(loaded(stored), (board) => [board, Option.some(board)] as const),
   );
 
+  // R4: T3 Code can make the thread and still answer a start with a failure. Taking the start
+  // back then would leave a chat that is no Box, and a second start would make a second chat. Null
+  // when the thread cannot be read: the start stays asked for and can be asked for again.
+  const settled = Effect.fn("BoardService.settled")(function* (operation: BoardOperation) {
+    if (operation.type !== "box.releaseStart") return operation;
+    const chat = yield* Effect.option(chats.read(operation.threadId));
+    if (Option.isNone(chat)) return null;
+    return chat.value === null
+      ? operation
+      : ({ type: "box.setThread", id: operation.id, threadId: operation.threadId } as const);
+  });
+
   const apply: BoardService["Service"]["apply"] = Effect.fn("BoardService.apply")(
     function* (operations) {
+      const asked = yield* Effect.forEach(operations, settled);
+      const kept = asked.filter((operation) => operation !== null);
       return yield* SynchronizedRef.modifyEffect(state, (stored) =>
         Effect.gen(function* () {
           const board = yield* loaded(stored);
-          const result = applyBoardOperations(board, operations);
-          const accepted = operations.filter((_, index) => result.applied[index]);
+          const result = applyBoardOperations(board, kept);
+          const accepted = kept.filter((_, index) => result.applied[index]);
           if (accepted.length > 0) {
             yield* store(result.board);
-            yield* PubSub.publish(changes, accepted);
+            yield* PubSub.publish(changes, {
+              type: "operations",
+              operations: accepted,
+              revision: result.board.revision,
+            });
           }
-          return [{ applied: result.applied }, Option.some(result.board)] as const;
+          let next = 0;
+          const applied = asked.map(
+            (operation) => operation !== null && result.applied[next++] === true,
+          );
+          return [{ applied, revision: result.board.revision }, Option.some(result.board)] as const;
         }),
       );
     },
@@ -118,15 +143,14 @@ const make = Effect.gen(function* () {
   const subscribe: BoardService["Service"]["subscribe"] = () =>
     Stream.unwrap(
       Effect.gen(function* () {
-        // Subscribe before reading so a change between the two is not lost. Such a change can
-        // then arrive twice, in the snapshot and as operations, which is harmless: applying an
-        // operation that is already in the Board changes nothing.
+        // Subscribe before reading so a change between the two is not lost. Such a change is
+        // then in the snapshot and in the subscription; its revision says so, and it is not sent.
         const subscription = yield* PubSub.subscribe(changes);
         const board = yield* current;
         return Stream.concat(
           Stream.succeed<BoardStreamItem>({ type: "snapshot", board }),
           Stream.fromSubscription(subscription).pipe(
-            Stream.map((operations): BoardStreamItem => ({ type: "operations", operations })),
+            Stream.filter((item) => item.revision > board.revision),
           ),
         );
       }),
@@ -159,4 +183,5 @@ const make = Effect.gen(function* () {
   return BoardService.of({ subscribe, apply, addChats });
 });
 
+/** The Board stored in the server's state directory. Needs `ServerConfig` and `BoardChatReader`. */
 export const layer = Layer.effect(BoardService, make);

@@ -52,4 +52,5 @@ const make = Effect.gen(function* () {
   return BoardChatReader.of({ read });
 });
 
+/** Reads chats from T3 Code's own thread store. Needs `ThreadManagementService`. */
 export const layer = Layer.effect(BoardChatReader, make);

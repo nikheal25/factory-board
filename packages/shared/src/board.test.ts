@@ -35,9 +35,25 @@ const box = (id: string, overrides: Partial<BoardBox> = {}): BoardBox => ({
 });
 
 const boardOf = (subCanvases: Array<BoardSubCanvas>, boxes: Array<BoardBox>): Board => ({
+  revision: 0,
   subCanvases,
   boxes,
 });
+
+const ready = {
+  prompt: "set up git",
+  skill: "setup",
+  location: ProjectId.make("project-1"),
+  model: { instanceId: ProviderInstanceId.make("claude"), model: "haiku" },
+};
+
+const claim = (threadId: string) =>
+  ({
+    type: "box.claimStart",
+    id: BoardBoxId.make("build"),
+    threadId: ThreadId.make(threadId),
+    ...ready,
+  }) as const;
 
 describe("applyBoardOperation", () => {
   it("R3, R16: a Sub-canvas is added, named, moved, sized and given a colour", () => {
@@ -112,38 +128,121 @@ describe("applyBoardOperation", () => {
     expect(after.boxes).toEqual([box("test")]);
   });
 
-  it("R7: a Box's chat is set once, so two clients cannot both start the same Box", () => {
-    const board = boardOf([], [box("build")]);
-    const start = (threadId: string) =>
+  it("R4: two clients that start the same Box at once ask for one chat between them", () => {
+    const board = boardOf([], [box("build", ready)]);
+
+    const result = applyBoardOperations(board, [claim("thread-1"), claim("thread-2")]);
+
+    expect(result.applied).toEqual([true, false]);
+    expect(result.board.boxes[0]).toEqual(
+      box("build", { ...ready, startingThreadId: ThreadId.make("thread-1") }),
+    );
+  });
+
+  it("R4: a start is refused when the Box no longer holds what the chat would start with", () => {
+    const board = boardOf([], [box("build", { ...ready, prompt: "edited on another client" })]);
+
+    const result = applyBoardOperations(board, [claim("thread-1")]);
+
+    expect(result.applied).toEqual([false]);
+    expect(result.board).toBe(board);
+  });
+
+  it("R4: a Box that asked to start as one thread does not become another", () => {
+    const board = boardOf([], [box("build", { startingThreadId: ThreadId.make("thread-1") })]);
+
+    const after = applyBoardOperation(board, {
+      type: "box.setThread",
+      id: BoardBoxId.make("build"),
+      threadId: ThreadId.make("thread-2"),
+    });
+
+    expect(after).toBe(board);
+  });
+
+  it("R4: a start that made the chat makes the Box that chat", () => {
+    const threadId = ThreadId.make("thread-1");
+    const board = boardOf([], [box("build", { startingThreadId: threadId })]);
+
+    const after = applyBoardOperation(board, {
+      type: "box.setThread",
+      id: BoardBoxId.make("build"),
+      threadId,
+    });
+
+    expect(after.boxes[0]).toEqual(box("build", { threadId }));
+  });
+
+  it("R4: a start that made no chat is taken back, and only by the start that asked", () => {
+    const board = boardOf([], [box("build", { startingThreadId: ThreadId.make("thread-1") })]);
+    const release = (threadId: string) =>
       ({
-        type: "box.setThread",
+        type: "box.releaseStart",
         id: BoardBoxId.make("build"),
-        expectedThreadId: null,
         threadId: ThreadId.make(threadId),
       }) as const;
 
-    const result = applyBoardOperations(board, [start("thread-1"), start("thread-2")]);
+    const result = applyBoardOperations(board, [release("thread-2"), release("thread-1")]);
 
-    expect(result.applied).toEqual([true, false]);
-    expect(result.board.boxes[0]?.threadId).toBe("thread-1");
+    expect(result.applied).toEqual([false, true]);
+    expect(result.board.boxes[0]).toEqual(box("build"));
   });
 
-  it("R15: a chat that is already a Box does not become a second Box", () => {
-    const threadId = ThreadId.make("thread-1");
-    const board = boardOf([], [box("first", { threadId })]);
+  it("R4: a Box that has its chat, or was asked to start, keeps what the chat started with", () => {
+    const board = boardOf(
+      [],
+      [
+        box("started", { prompt: "first", threadId: ThreadId.make("thread-1") }),
+        box("starting", { prompt: "first", startingThreadId: ThreadId.make("thread-2") }),
+      ],
+    );
 
     const result = applyBoardOperations(board, [
-      { type: "box.add", box: box("second", { threadId }) },
-      {
-        type: "box.setThread",
-        id: BoardBoxId.make("first"),
-        expectedThreadId: threadId,
-        threadId,
-      },
+      { type: "box.update", id: BoardBoxId.make("started"), prompt: "later", x: 7 },
+      { type: "box.update", id: BoardBoxId.make("starting"), prompt: "later", skill: "review" },
     ]);
 
-    expect(result.applied).toEqual([false, false]);
+    expect(result.applied).toEqual([true, false]);
+    expect(result.board.boxes[0]).toMatchObject({ prompt: "first", x: 7 });
+    expect(result.board.boxes[1]).toBe(board.boxes[1]);
+  });
+
+  it("R15: a chat that is a Box, or that a Box asked to start, does not become another Box", () => {
+    const threadId = ThreadId.make("thread-1");
+    const starting = ThreadId.make("thread-2");
+    const board = boardOf(
+      [],
+      [
+        box("first", { threadId }),
+        box("second", { startingThreadId: starting }),
+        box("third", ready),
+      ],
+    );
+
+    const result = applyBoardOperations(board, [
+      { type: "box.add", box: box("fourth", { threadId }) },
+      { type: "box.add", box: box("fifth", { threadId: starting }) },
+      { type: "box.setThread", id: BoardBoxId.make("third"), threadId },
+      { ...claim("thread-2"), id: BoardBoxId.make("third") },
+    ]);
+
+    expect(result.applied).toEqual([false, false, false, false]);
     expect(result.board).toBe(board);
+  });
+
+  it("R8: a batch that changes the Board raises its revision by one, and no other does", () => {
+    const board = boardOf([], [box("build")]);
+
+    const changed = applyBoardOperations(board, [
+      { type: "box.update", id: BoardBoxId.make("build"), x: 1 },
+      { type: "box.update", id: BoardBoxId.make("build"), y: 2 },
+    ]);
+    const unchanged = applyBoardOperations(changed.board, [
+      { type: "box.update", id: BoardBoxId.make("build"), x: 1 },
+    ]);
+
+    expect(changed.board.revision).toBe(1);
+    expect(unchanged.board).toBe(changed.board);
   });
 
   it("R8: an operation whose target is gone changes nothing", () => {
