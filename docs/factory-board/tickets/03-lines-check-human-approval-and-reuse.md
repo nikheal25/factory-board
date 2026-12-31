@@ -1,7 +1,7 @@
 # 03 Lines, Check, Human approval and reuse
 
 Type: task
-Status: open
+Status: resolved
 Blocked by: 02
 
 ## Outcome the owner can use when this is merged
@@ -10,7 +10,7 @@ He joins Boxes with Lines and the work flows by itself: each Box's OUTPUT goes t
 
 ## Requirements
 
-R8 to R12, R14, R20. Read "How R9 and R10 are applied" in `spec.md`. It is the whole behaviour of a Line.
+R8 to R12, R14, R20, R23 to R25. Read "How R9 and R10 are applied" in `spec.md`. It is the whole behaviour of a Line.
 
 ## What is built
 
@@ -45,23 +45,34 @@ R8 to R12, R14, R20. Read "How R9 and R10 are applied" in `spec.md`. It is the w
 - Export: a sub-canvas can be exported to a file he can keep and share. It holds what is needed to recreate the sub-canvas and no chats.
 - Import: an exported file can be imported onto a Board, on this machine or another. Importing asks for the location to run it at. A file that cannot be read is refused with a message saying what is wrong, and the Board is left unchanged.
 
+**Added by the owner after the first Board (R23 to R25, `owner-words.md` sections 11 and 12)**
+
+- A sub-canvas is a concept of its own (R23). A Box or other step dropped into it is part of it, and that is stored. Dragging it out takes it out. Running, using at another location and exporting a sub-canvas act on its parts.
+- The Board follows the design (R24): its types of node (Box, Start, Check, Human approval), the look of a Box, and drawing a Line by dragging from one step to the next.
+- Other agents edit and use the Board (R25). The owner called this "one super critical thing": "Our canvas will be edited and used by other agents as well, including you. So make sure it is editable from outer agents." An agent that is asked to create a canvas can create it, and a skill tells agents how.
+- The owner asked for this to be built on the same branch and the same pull request as ticket 02.
+
 **Native first (R1)**
 
 - Confirm each T3 Code feature from `spec.md` section 6 in this fork before using it, and name its file and symbol in the pull request.
 
 ## Done when
 
-- [ ] Two Boxes joined by a Line: the second starts by itself when the first finishes, with the first's OUTPUT as its input.
-- [ ] A Line back to a Box that already ran puts the message in that same chat, and the chat answers there.
-- [ ] A Line drawn from an already finished Box, while the sub-canvas is running, takes effect without a restart.
-- [ ] The drawing's flow runs with a real model: a Box, a Check "Vuln present?", and a Box that runs only on yes. No answer is preset, defaulted or simulated anywhere in the code path.
-- [ ] The owner's pull-request example runs end to end: code changes, validation, Human approval, make the pull request. The question is asked with T3 Code's native tool and shown where T3 Code shows such questions.
-- [ ] The words "needs you" and a bare "approval" do not name the human step anywhere in the UI or the code.
-- [ ] Running a sub-canvas starts it; two sub-canvases run at the same time.
-- [ ] After a server restart mid-run, no OUTPUT is lost, none is delivered twice, and a waiting Human approval is still waiting.
-- [ ] A sub-canvas with Boxes, a Check, a Human approval and a Line back is used at a new location, run there, and finishes.
-- [ ] Export then import on a second T3 Code server recreates the sub-canvas exactly and it runs there. The file holds no chat content, no token numbers and no credentials. A damaged file is refused.
-- [ ] Each bullet of "How R9 and R10 are applied" has a unit test named after it. Unit tests cover the Check (yes, no, failed call), export, import and a damaged file.
+- [x] Two Boxes joined by a Line: the second starts by itself when the first finishes, with the first's OUTPUT as its input.
+- [x] A Line back to a Box that already ran puts the message in that same chat, and the chat answers there.
+- [x] A Line drawn from an already finished Box, while the sub-canvas is running, takes effect without a restart.
+- [x] The drawing's flow runs with a real model: a Box, a Check "Vuln present?", and a Box that runs only on yes. No answer is preset, defaulted or simulated anywhere in the code path.
+- [x] The owner's pull-request example runs end to end: code changes, validation, Human approval, make the pull request. The question is asked with T3 Code's native tool and shown where T3 Code shows such questions.
+- [x] The words "needs you" and a bare "approval" do not name the human step anywhere in the UI or the code.
+- [x] Running a sub-canvas starts it; two sub-canvases run at the same time.
+- [x] After a server restart mid-run, no OUTPUT is lost, none is delivered twice, and a waiting Human approval is still waiting.
+- [x] A sub-canvas with Boxes, a Check, a Human approval and a Line back is used at a new location, run there, and finishes.
+- [x] Export then import on a second T3 Code server recreates the sub-canvas exactly and it runs there. The file holds no chat content, no token numbers and no credentials. A damaged file is refused.
+- [x] Each bullet of "How R9 and R10 are applied" has a unit test named after it. Unit tests cover the Check (yes, no, failed call), export, import and a damaged file.
+
+- [x] A step dragged into a sub-canvas is part of it and one dragged out is not, and that survives a reload (R23).
+- [x] Box, Start, Check and Human approval can each be added, and a Line is drawn by dragging from one step to another (R24).
+- [x] An outside agent that has only the skill creates a sub-canvas with a Start, Boxes, a Check, a Human approval and Lines, and runs it (R25).
 
 ## Not allowed
 
@@ -75,3 +86,34 @@ R8 to R12, R14, R20. Read "How R9 and R10 are applied" in `spec.md`. It is the w
 ## Resolving
 
 Follow the Tracker note in `map.md`: set `Status: claimed` before any work; when done append `## Answer`, set `Status: resolved`, and add one line under "Decisions so far" in `map.md`. If the owner's words and T3 Code's native behaviour do not determine something, set `Status: blocked-on-owner`, write one plain question with one example, and stop.
+
+## Answer
+
+Built on `board/02-the-board-boxes-and-chats`, in the same pull request as ticket 02, as the owner asked (`owner-words.md` section 11). The pull request walks the "Done when" list and names every T3 Code feature used, with its file and symbol.
+
+**Facts later tickets need**
+
+- Membership is stored (R23). Every Box and every other step has `subCanvasId`. Dropping a step into a Sub-canvas sets it and dragging it out clears it. Removing a Sub-canvas leaves its steps on the Board with no Sub-canvas.
+- A step that is not a Box is in `steps`, by `kind`: `check`, `humanApproval` or `start`. A Line is `{ id, from, to, branch? }`. The reducer refuses a Line to itself, a second Line between the same two steps, a Line into a Start, a Check Line without `branch`, a second yes or a second no, and a `branch` on any other Line.
+- An OUTPUT on its way is a `BoardDelivery` stored on the Board. Its id is made from what caused it and the Line. The ids T3 Code is asked with are made from the delivery's id, so a delivery handled again after a restart asks for the same chat or the same message, and T3 Code answers with what it already did.
+- `BoardEditOperation` is what clients and agents may send. `BoardFlowOperation` is the server's alone: only T3 Code produces an OUTPUT, a Check's answer or a Human approval.
+- The flow is `apps/server/src/board/BoardFlow.ts`. Everything it asks of T3 Code goes through `BoardT3Code.ts` (launch, send, the Check's call, the Human approval question) and `BoardChatReader.ts` (reading a turn). It learns that a turn finished from T3 Code's lifecycle event stream. Nothing polls.
+- A Box's OUTPUT is the final response of a completed turn, read as T3 Code's workflows read it (`subagentResultForRun`). A turn that failed or was stopped has none.
+- A Check is one call of T3 Code's text generation (`generateTranscriptionPostProcessing`, the one operation that returns free text). The first line of the reply must be only yes or no. Anything else is `failed` and goes nowhere.
+- A Human approval is one run of a T3 Code workflow that calls `ask`. Its definition file `factory-board-human-approval.ts` is saved the first time. It needs Settings, Labs, "Workflows" on. The question is in T3 Code's Workflows page, and the Approve button on the Board answers the same question.
+- Run (R20) starts the steps of the Sub-canvas that no Line points to. A Sub-canvas where every step has a Line into it starts nothing: a Start is the step with no Line into it.
+- Reuse (R14): `exportSubCanvas`, `readSubCanvasFile` and `importSubCanvasOperations` in `packages/shared/src/board.ts`. The file holds places, prompts, skills, models, questions, texts and Lines. It holds no location, no chat and no run state. A file is tried on an empty Board before it is taken, so it is refused whole or imported whole.
+- Agents (R25): MCP tools `t3_board_read` and `t3_board_apply`, the commands `t3 board show`, `t3 board locations` and `t3 board apply`, and the skill `.agents/skills/factory-board/SKILL.md`.
+
+**Found, not decided**
+
+- A delivery that T3 Code refuses is kept on the step with T3 Code's reason and is not sent again, because the ticket forbids retry behaviour. It goes away when the step next takes an OUTPUT. This is also what happens to a Human approval while Workflows is off.
+- A completed turn with no assistant text has the OUTPUT T3 Code gives such a turn: "Child task completed without an assistant result."
+- On providers other than Claude and Codex, T3 Code adds its own instruction for a JSON "transcription" to the Check's prompt. The Check's prompt says the transcription is the answer. It was run with Claude only.
+- The design shows these and the tickets forbid or do not specify them, so they are not built: the "×N" counters on Boxes and Lines, a Check decided by a command, the "daily" and "bot" kinds of Start, a Box name, and a location field on the Sub-canvas.
+- If the Board file cannot be read when the server starts, the flow stops until the next start and says so in the log.
+
+**Not done**
+
+- Mobile: not requested by the owner (`spec.md` section 4).
+- No upstream test was skipped, weakened or deleted.

@@ -77,7 +77,7 @@ Built on `board/02-the-board-boxes-and-chats`, one pull request into `main` of t
 - The server is `apps/server/src/board/BoardService.ts`. The methods are `board.subscribe` (a snapshot, then each accepted batch), `board.apply` and `board.addChats`. `Board.revision` goes up by one for each batch that changes the Board, and clients use it to stay in step.
 - A Box with a chat has `threadId`. A Box that was asked to start has `startingThreadId` until T3 Code answers. Starting is: `box.claimStart`, then T3 Code's own launch with ids made from the thread id (`boxStartIds`), then `box.setThread`, or `box.releaseStart` when T3 Code made no thread. The chat is asked for once even if the answer is lost.
 - A Box with a chat shows the chat. Its prompt, skill, location and model cannot be changed once it has a chat or was asked to start. One chat is one Box.
-- A Box is inside a Sub-canvas when its centre is inside it (`subCanvasOfBox` in `packages/client-runtime/src/board/boardCanvas.logic.ts`). Nothing is stored for it. Moving a Sub-canvas moves its Boxes. Removing one leaves them on the Board.
+- A Box becomes part of a Sub-canvas when it is dropped with its centre inside it (`subCanvasUnder` in `packages/client-runtime/src/board/boardCanvas.logic.ts`). Since ticket 03 that is stored on the Box as `subCanvasId` (R23). Moving a Sub-canvas moves its Boxes. Removing one leaves them on the Board.
 - Client logic is in `packages/client-runtime/src/board/`. The page is in `apps/web/src/components/board/`. The canvas is written by hand with CSS transforms and pointer events. No dependency was added.
 - The relation between a chat and the Board is T3 Code's thread group "Board" (`BOARD_THREAD_GROUP`). It is seen in the left list only when Settings, Labs, "Thread groups" is on.
 - A Box reads its numbers from `getThreadProjection` with only the provider threads and provider turns, again each time the chat adds an item or its turn changes state.
@@ -90,5 +90,5 @@ Built on `board/02-the-board-boxes-and-chats`, one pull request into `main` of t
 
 **Not done**
 
-- Mobile and the MCP tools: not requested by the owner (`spec.md` section 4).
+- Mobile: not requested by the owner (`spec.md` section 4). The MCP tools came with ticket 03 (R25).
 - No upstream test was skipped, weakened or deleted.

@@ -4,11 +4,11 @@ Label: wayfinder:map
 
 ## Destination
 
-The Board works inside this fork of T3 Code, on the `main` branch: requirements R1 to R22 in [`spec.md`](./spec.md) are met, each proven by its ticket's "Done when" list, and built to the standards in `AGENTS.md`. Nothing is in it that the owner did not ask for.
+The Board works inside this fork of T3 Code, on the `main` branch: requirements R1 to R25 in [`spec.md`](./spec.md) are met, each proven by its ticket's "Done when" list, and built to the standards in `AGENTS.md`. Nothing is in it that the owner did not ask for.
 
 ## Notes
 
-- **Authority.** [`owner-words.md`](./owner-words.md) holds the owner's own words. It outranks everything else here. [`spec.md`](./spec.md) numbers those words as requirements. [`poc.html`](./poc.html) is a clickable mock-up for reference only.
+- **Authority.** [`owner-words.md`](./owner-words.md) holds the owner's own words. It outranks everything else here. [`spec.md`](./spec.md) numbers those words as requirements. [`poc.html`](./poc.html) is the design the owner provided: the Board follows its node types and look (R24), and a ticket outranks it.
 - **This map carries execution.** Wayfinder plans by default. The owner has asked for the tickets here to be built, one at a time, by an agent session ("I will start Claude Code and ask it to finish the tickets one by one"). So a `task` ticket here is resolved when its outcome is built, verified and its pull request is open, not when a decision is written down.
 - **One ticket per session.** Take the lowest-numbered ticket in [`tickets/`](./tickets/) that is open, unblocked and unclaimed. Claim it before any work.
 - **Standards.** `AGENTS.md`, section "Factory Board fork: read this first". Ticket 01 puts them there and enforces them; nothing else starts before it is resolved.
@@ -24,6 +24,7 @@ The Board works inside this fork of T3 Code, on the `main` branch: requirements 
 
 - [01 Guardrails and quality standards](./tickets/01-guardrails-and-quality-standards.md): standards A to I are in `AGENTS.md`, two git hooks check commit titles and pushes, CI runs on GitHub's runners, and every pull request goes to `main` (no `dev` branch).
 - [02 The Board, its Boxes and their chats](./tickets/02-the-board-boxes-and-chats.md): the Board is one `board.json` file changed by operations through one shared reducer, a Box is a real T3 thread that is asked for once, the canvas is hand-written with no dependency, and the chat's relation to the Board is the thread group "Board".
+- [03 Lines, Check, Human approval and reuse](./tickets/03-lines-check-human-approval-and-reuse.md): an OUTPUT on its way is a delivery stored on the Board with ids made from what caused it, so a restart loses none and sends none twice; a Check is one T3 Code text generation call, a Human approval is a T3 Code workflow `ask`, membership of a Sub-canvas is stored, and agents change the Board with `t3 board apply` or the `t3_board_apply` tool.
 
 ## Not yet specified
 
@@ -38,4 +39,4 @@ In scope, not sharp enough to ticket. Do not design or build any of it. It gradu
 
 - **Variables in prompts** (`${}`): the owner said "that is for the future".
 - **Pi Roam, and Claude Code plugins, as hosts**: T3 Code was chosen.
-- **POC inventions** not in `owner-words.md`: its "Start" box, Run confirmation, yes/no label flipping, simulated answers, export format, layout and wording.
+- **What the design shows and a ticket forbids**: counters on Boxes and Lines, a Check decided by a command, the "daily" and "bot" kinds of Start, variables in prompts, and its simulated answers.
