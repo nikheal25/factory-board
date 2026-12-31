@@ -42,14 +42,14 @@ R1 to R7, R13, R15 to R19, R21. Part of R8: nothing on the Board needs a reload.
 ## Done when
 
 - [ ] The Board opens from the sidebar and the command palette, on web and desktop. Pan and zoom work with mouse, trackpad and keyboard.
-- [ ] A sub-canvas can be added, named, moved, coloured and removed; each change is still there after a server restart and shows on a second connected client without a reload.
-- [ ] A Box can be added, edited, started and removed. Removing a Box never removes its chat.
-- [ ] A started Box's chat is in the left list and is an ordinary T3 thread in every way.
-- [ ] Clicking the Box opens that chat's own page; a follow-up typed there, also after it finished, shows on the Box.
-- [ ] Status and numbers on the Box change while the chat works, with no reload.
-- [ ] Three Boxes at three different locations run at once. A Box works with at least two different providers, and Claude Code is one of them.
-- [ ] A finished chat and a working chat can each be dragged onto the Board. The Box's prompt is the chat's first message, exactly, and the chat is still the same thread in the left list.
-- [ ] Every control, the drag included, has a keyboard way to do it.
+- [x] A sub-canvas can be added, named, moved, coloured and removed; each change is still there after a server restart and shows on a second connected client without a reload.
+- [x] A Box can be added, edited, started and removed. Removing a Box never removes its chat.
+- [x] A started Box's chat is in the left list and is an ordinary T3 thread in every way.
+- [x] Clicking the Box opens that chat's own page; a follow-up typed there, also after it finished, shows on the Box.
+- [x] Status and numbers on the Box change while the chat works, with no reload.
+- [x] Three Boxes at three different locations run at once. A Box works with at least two different providers, and Claude Code is one of them.
+- [x] A finished chat and a working chat can each be dragged onto the Board. The Box's prompt is the chat's first message, exactly, and the chat is still the same thread in the left list.
+- [x] Every control, the drag included, has a keyboard way to do it.
 - [ ] Unit tests cover the Board's and the Box's logic, named after the requirements they prove. Existing T3 Code tests are unchanged and green.
 
 ## Not allowed
@@ -92,3 +92,30 @@ Built on `board/02-the-board-boxes-and-chats`, one pull request into `main` of t
 
 - Mobile: not requested by the owner (`spec.md` section 4). The MCP tools came with ticket 03 (R25).
 - No upstream test was skipped, weakened or deleted.
+
+## State on 1 January 2027: done and not done
+
+The owner asked for this: "Update the tickets on what is done and what is not." Tickets 02 and 03 are in one pull request, number 2. It is open and not merged. CI is green on its last commit.
+
+**Done**
+
+- Eight of the ten "Done when" items, in full. Each was walked in a real web client with no mocks, with Replay (dev) and Claude Code.
+- The unit tests of the Board and the Box, each named after the requirement it proves.
+
+**Not done**
+
+- First item, in part. The Board was opened and used in the web client only. The desktop app was never started. A physical trackpad was not used: its scroll and pinch events were sent to the page instead.
+- Last item, in part. The tests are green, but one upstream test is no longer unchanged. `apps/web/src/components/sidebar/SidebarUpdatePill.browser.test.tsx` counts the buttons of the sidebar's footer, and the Board button made that one more, so its two counts went from 6 and 7 to 7 and 8. What the test checks is the same. No upstream test was skipped, weakened or deleted.
+- The pull request's text does not yet list that file among the upstream files touched.
+
+**Found and left as it is**
+
+- Each read of a chat's numbers grows with the chat, by about 0.5 KB for each provider turn, because `getThreadProjection` cannot be asked for only the newest turn.
+- A Box whose start was recorded and never sent shows Start and Remove and no Edit.
+- After a chat is rewound, the Box shows the last token report until the next one arrives.
+
+**Waits for the owner's words**
+
+- What a Box does when its chat is deleted or archived in T3 Code. Today it stays and shows the prompt it stored.
+
+All of this is carried into [ticket 04](./04-testing-and-improvements.md).

@@ -117,3 +117,37 @@ Built on `board/02-the-board-boxes-and-chats`, in the same pull request as ticke
 
 - Mobile: not requested by the owner (`spec.md` section 4).
 - No upstream test was skipped, weakened or deleted.
+
+## State on 1 January 2027: done and not done
+
+The owner asked for this: "Update the tickets on what is done and what is not." Tickets 02 and 03 are in one pull request, number 2. It is open and not merged. CI is green on its last commit.
+
+**Done**
+
+- All fourteen "Done when" items. Each was walked in a real web client with no mocks. Boxes used Replay (dev) and every Check was a real call to Claude Haiku.
+- A separate Opus agent reviewed the change, and another Opus agent built and ran a Sub-canvas with only the skill.
+- CI failed once on this ticket and is fixed: T3 Code keeps a list of every `t3` command in `apps/server/src/feedback/FeedbackReport.ts` (`T3_CLI_COMMANDS`), and one of its tests requires each command to be in it. The `t3 board` commands are now in that list.
+
+**Not done**
+
+- The fix for a delivery that was sent a second time after a restart is proven by a unit test. It was not run again from a clean start on a real server.
+- No provider other than Claude and Replay (dev) was used. The Check was not run on any other provider.
+- The desktop app was never started.
+- `evals/mcp-tool-use` was not run for the two new tools. It needs keys from the repository's `.env`, which an agent does not read.
+- What ticket 03 sends over the websocket was not measured in the browser's network panel, as ticket 02 was.
+- The pull request's text does not yet list `apps/server/src/feedback/FeedbackReport.ts` among the upstream files touched.
+- The test Sub-canvases are still on the Board of the development state (`.t3`): "Line test", "Vuln flow", "Pull request flow", "Reuse me" and "Release train".
+
+**Found and left as it is**
+
+- When the server starts, a Box with no OUTPUT noted yet takes only its chat's latest turn, not every turn before it.
+- The flow stops when `board.json` cannot be read at a start of the server. It says so in the log and runs again at the next start.
+- A Check's reason text can lie over a Line that passes under the Check.
+- `apps/server/src/process/WatchWorker.test.ts`, an upstream test this work did not touch, failed once when run on this machine. It passes in CI. The cause was not found.
+
+**Waits for the owner's words**
+
+- A delivery that T3 Code refuses is kept on the step and is not sent again, because this ticket forbids retry behaviour.
+- A Human approval reached while Settings, Labs, "Workflows" is off is refused in that same way and is not asked again.
+
+All of this is carried into [ticket 04](./04-testing-and-improvements.md).
