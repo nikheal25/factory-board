@@ -116,3 +116,11 @@ He named this "one super critical thing" and asked for it to be written into the
 
 - "Our canvas will be edited and used by other agents as well, including you. So make sure it is editable from outer agents."
 - "You do not need to bootleg for this feature. Ignore fine tuning etc. and focus on making it work. E.g. if I just ask another agent in the future to create a canvas, it should be able to create it. And we will also create a SKILL for that, so agents can use it."
+
+## 13. The next two tickets (1 January 2027)
+
+Said after tickets 02 and 03 were built and their pull request was open.
+
+- "Update the tickets on what is done and what is not."
+- "Next ticket will be testing and improvements. That is it."
+- "Also have one ticket for documentation."
