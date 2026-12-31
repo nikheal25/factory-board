@@ -16,10 +16,10 @@ Every ticket is built to these, from the branch to the code comments.
 
 ### A. Requirements discipline
 
-1. `docs/factory-board/owner-words.md` is the authority. Build only what it says. `spec.md` numbers those words as R1 to R22; cite those ids.
+1. `docs/factory-board/owner-words.md` is the authority. Build only what it says. `spec.md` numbers those words as R1 to R25; cite those ids.
 2. Never add a requirement, an assumption or a rule. The owner's examples of what is forbidden: a max value, max iterations. The same goes for limits, caps, counters, timeouts as product behaviour, confirmation steps and settings nobody asked for.
 3. When the owner's words and T3 Code's native behaviour together do not determine what to build, stop. Set the ticket to `Status: blocked-on-owner`, write one question in plain words with one concrete example, and end the session. Do not guess and do not add an option to avoid deciding.
-4. The POC is a reference, not a specification. Using T3 Code's native features or doing something differently from the POC is allowed. Copying a POC invention that is not in `owner-words.md` is not.
+4. `poc.html` is the design the owner provided. Where a ticket is silent on how the Board looks or is operated, follow the design (R24) and decide nothing yourself. A ticket outranks the design: what a ticket forbids stays out even when the design shows it. T3 Code's native features do the work underneath (R1).
 5. Use the terms in `spec.md` section 2 exactly, in code, comments, UI copy, commits and tickets.
 
 ### B. Branching
@@ -57,6 +57,7 @@ Every ticket is built to these, from the branch to the code comments.
 7. User-facing copy goes through the repository's i18n, as upstream requires.
 8. Every control is reachable by keyboard and has a visible focus state.
 9. Performance is a requirement of this codebase. Do not re-render the whole Board on every update, and do not send more over the websocket than the change needs. Put what you measured in the pull request.
+10. Other agents edit and use the Board (R25). Every change the owner can make in the UI is a Board operation that `t3 board apply` and the `t3_board_apply` MCP tool accept. A change only the UI can make is not finished. Keep `.agents/skills/factory-board/SKILL.md` true in the same commit.
 
 ### F. Comments
 

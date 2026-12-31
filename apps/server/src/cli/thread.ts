@@ -378,7 +378,9 @@ const withAllPullRequests = Effect.fn("cli.thread.withAllPullRequests")(function
   };
 });
 
-const listAllProjects = Effect.fn("cli.thread.listAllProjects")(function* (tools: ThreadTools) {
+export const listAllProjects = Effect.fn("cli.thread.listAllProjects")(function* (
+  tools: ThreadTools,
+) {
   const projects: Array<(typeof ProjectListResult.Type)["projects"][number]> = [];
   let cursor: number | null = 0;
   while (cursor !== null) {

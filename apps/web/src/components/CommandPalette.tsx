@@ -71,6 +71,7 @@ import {
   BugIcon,
   ChartNoAxesColumnIcon,
   GiftIcon,
+  ShapesIcon,
   CheckIcon,
   ChevronRightIcon,
   CornerLeftUpIcon,
@@ -2063,6 +2064,18 @@ function OpenCommandPaletteDialog(props: {
     shortcutCommand: "usage.open",
     run: async () => {
       await navigate({ to: "/usage" });
+    },
+  });
+
+  // Factory Board fork: the Board opens from here (docs/factory-board/spec.md, R2).
+  actionItems.push({
+    kind: "action",
+    value: "action:board",
+    searchTerms: ["board", "factory", "canvas", "sub-canvas", "box", "boxes"],
+    title: gt`Open Board`,
+    icon: <ShapesIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      await navigate({ to: "/board" });
     },
   });
 

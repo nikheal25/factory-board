@@ -150,6 +150,10 @@ import * as PreviewBrowser from "./preview/PreviewBrowser.ts";
 import * as ProcessRunner from "./processRunner.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
+import * as BoardChatReader from "./board/BoardChatReader.ts";
+import * as BoardFlow from "./board/BoardFlow.ts";
+import * as BoardService from "./board/BoardService.ts";
+import * as BoardT3Code from "./board/BoardT3Code.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
@@ -810,6 +814,13 @@ const layerServerRestart = Layer.effect(
 );
 
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
+  // Beside the services that use the orchestration runtime: the Board reads chats from its threads
+  // and its flows start and message them.
+  BoardFlow.layer.pipe(
+    Layer.provide(BoardT3Code.layer),
+    Layer.provideMerge(BoardService.layer),
+    Layer.provide(BoardChatReader.layer),
+  ),
   AgentAwarenessRelay.layer,
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,

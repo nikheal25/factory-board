@@ -4,6 +4,7 @@ import {
   ChartNoAxesColumnIcon,
   SettingsIcon,
   GiftIcon,
+  ShapesIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
@@ -289,6 +290,11 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     void navigate({ to: "/wrapped" });
   };
 
+  const handleBoardClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/board" });
+  };
+
   const handleBackClick = () => {
     closeMobileSidebar();
     void navigateToMainApp();
@@ -358,6 +364,12 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             }
             label={gt`Wrapped 2026`}
             onClick={handleWrappedClick}
+          />
+          {/* Factory Board fork: the Board opens from here (docs/factory-board/spec.md, R2). */}
+          <SidebarUtilityItem
+            icon={<ShapesIcon />}
+            label={gt({ context: "sidebar link to the Factory Board page" })`Board`}
+            onClick={handleBoardClick}
           />
         </>
       )}

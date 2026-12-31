@@ -385,6 +385,9 @@ const T3_MCP_TOOL_DEFINITIONS = {
     "question-respond",
   ),
   t3_workflow: tool(["Use", "Using", "Used", "workflow runs"], "thread-send"),
+  // Hidden from threads, as `t3_workflow` is, so no thread's work log summarises these.
+  t3_board_read: tool(["Read", "Reading", "Read", "the Board"], "thread-read"),
+  t3_board_apply: tool(["Change", "Changing", "Changed", "the Board"], "thread-send"),
   t3_submit_output: tool(["Submit", "Submitting", "Submitted", "the result"], "thread-send"),
   t3_queue_list: tool(["List", "Listing", "Listed", "queued messages"], "queue-list"),
   t3_queue_read: tool(["Read", "Reading", "Read", "a queued message"], "queue-read"),
