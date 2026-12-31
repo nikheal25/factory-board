@@ -97,3 +97,22 @@ These words replace "Create a dev branch and we will work on that" in section 8.
 - "The dev branch you had before, we will forget about it. We will just merge to master. That is all."
 - "Make sure main and dev are protected with GitHub."
 - "Also do the CI/CD improvement for this one. No useless CI. This is part of your setup as well."
+
+## 11. After the first Board (30 December 2026, evening)
+
+Said after he opened the Board built by ticket 02.
+
+- "Check the design that I provided. It has different types of node, like the start node etc. Where are they?"
+- "There are no lines drawn from one box to another. I cannot click on the box and draw the line to the next. The box is just wrong."
+- "Finish it all. Do it until all the features are there. You will make 0 decisions. As per the concept and design. We must use the underlying code of T3 and their standards."
+- "Work on this same branch, same PR."
+- "The sub-canvas is not just visual. It is a concept of its own. When I drop a box into it, it means it is part of that sub-canvas. That is it. It is not just for show."
+- "Once you are done coding, use an Opus subagent to verify that." "Do actual testing. And let one subagent (Opus) work on one of the canvases."
+- On testing in the UI: "0 mock data, 0 mocks allowed. If you must do a mock, then make sure that component says mock in the UI."
+
+## 12. Other agents edit the Board
+
+He named this "one super critical thing" and asked for it to be written into the ticket and here.
+
+- "Our canvas will be edited and used by other agents as well, including you. So make sure it is editable from outer agents."
+- "You do not need to bootleg for this feature. Ignore fine tuning etc. and focus on making it work. E.g. if I just ask another agent in the future to create a canvas, it should be able to create it. And we will also create a SKILL for that, so agents can use it."

@@ -10,19 +10,20 @@ A **Board** inside this fork of T3 Code: one large live canvas where each box is
 
 Use these words exactly, in code, comments, UI copy and tickets.
 
-| Term           | Meaning                                                                                                                                   |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Board          | The one canvas.                                                                                                                           |
-| Sub-canvas     | A named group of boxes and lines on the Board that gets a few things done. It has a colour, and it can be used at another location (R14). |
-| Box            | One agent session. A Box is one T3 thread (a chat).                                                                                       |
-| Line           | A connection from one Box (or Check, or Human approval) to another.                                                                       |
-| OUTPUT         | The final response of a Box when its turn finishes.                                                                                       |
-| Check          | The yes/no decision step, drawn as a diamond.                                                                                             |
-| Human approval | The step where the owner is required.                                                                                                     |
-| Location       | The folder a chat runs in. In T3 Code this is the project's workspace root.                                                               |
-| Skill          | A skill the Box is driven by.                                                                                                             |
-| Model          | The model the Box's chat uses, chosen the way T3 Code chooses models.                                                                     |
-| Subscriber     | The later feature that lets a sub-canvas start from an event.                                                                             |
+| Term           | Meaning                                                                                                                                                                                                           |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Board          | The one canvas.                                                                                                                                                                                                   |
+| Sub-canvas     | A named group of boxes and lines on the Board that gets a few things done. It is a concept of its own: a step dropped into it is part of it (R23). It has a colour, and it can be used at another location (R14). |
+| Box            | One agent session. A Box is one T3 thread (a chat).                                                                                                                                                               |
+| Line           | A connection from one Box (or Check, or Human approval) to another.                                                                                                                                               |
+| OUTPUT         | The final response of a Box when its turn finishes.                                                                                                                                                               |
+| Check          | The yes/no decision step, drawn as a diamond.                                                                                                                                                                     |
+| Human approval | The step where the owner is required.                                                                                                                                                                             |
+| Start          | The step a flow is started from by hand. No Line points to it. It is one of the design's node types (R24).                                                                                                        |
+| Location       | The folder a chat runs in. In T3 Code this is the project's workspace root.                                                                                                                                       |
+| Skill          | A skill the Box is driven by.                                                                                                                                                                                     |
+| Model          | The model the Box's chat uses, chosen the way T3 Code chooses models.                                                                                                                                             |
+| Subscriber     | The later feature that lets a sub-canvas start from an event.                                                                                                                                                     |
 
 ## 3. Requirements
 
@@ -52,6 +53,9 @@ Each requirement cites the section of `owner-words.md` it comes from.
 | R20 | A sub-canvas can be run manually.                                                                                                                                                                                              | 6       |
 | R21 | Philosophy: the owner does not design everything up front. He works, then brings that work onto the Board so it becomes part of the design naturally.                                                                          | 5       |
 | R22 | No new requirement, assumption or rule may be added by anyone implementing this. Examples he named: a max value, max iterations.                                                                                               | 7       |
+| R23 | A sub-canvas is not just visual. It is a concept of its own: when a Box is dropped into it, the Box is part of that sub-canvas.                                                                                                | 11      |
+| R24 | The Board follows the design the owner provided (`poc.html`): its types of node, including the Start, the look of a Box, and drawing a Line from one Box to the next. The implementer makes no decisions of its own.           | 11      |
+| R25 | Other agents edit and use the Board as well, so it is editable from outside agents. An agent that is asked to create a canvas can create it. A skill tells agents how.                                                         | 12      |
 
 ### How R9 and R10 are applied
 
@@ -102,10 +106,11 @@ Found by reading the upstream source at commit `bbfe52fb` (29 December 2026). Th
 | Running on a schedule or an event    | Workflows triggers (every, daily, webhook, new issue, new PR) and scheduled tasks                            | `docs/user/workflows.md`, `apps/server/src/workflows`                           |
 | A canvas                             | Nothing. No canvas or graph library is in the repository.                                                    | `package.json` files                                                            |
 
-## 7. The POC
+## 7. The design
 
-[`poc.html`](./poc.html) is a clickable mock-up with simulated data. Open it in a browser.
+[`poc.html`](./poc.html) is the design the owner provided: a clickable mock-up with simulated data. Open it in a browser.
 
-- It shows the owner's intent for the Board: sub-canvases, Boxes with live numbers, Lines, OUTPUT, a Line back into the same chat, Check, Human approval, colours, export and import, dragging a chat in, and opening a Box's chat.
-- It is not a specification. The real implementation may use T3 Code's native features or do things differently.
-- Nothing in it creates a requirement. Its own inventions are not requirements: the simulated answers, the "Start" box, the Run confirmation, removing a sub-canvas, click-to-flip yes/no labels, its JSON export format, its exact layout and wording.
+- After the first Board the owner said to follow it (R24, `owner-words.md` section 11): its types of node (Box, Start, Check, Human approval), the look of a Box, and drawing a Line from one step to the next. Where a ticket is silent on how something on the Board looks or is operated, the design decides, so that nobody implementing it decides.
+- The real implementation uses T3 Code's native features underneath (R1).
+- A ticket outranks the design. What the tickets forbid stays out even though the design shows it: the counters on Boxes and Lines ("×N"), a Check decided by a command, the "daily" and "bot" kinds of Start (subscriber), and variables in prompts.
+- Its simulated answers and its JSON export format are not requirements.
