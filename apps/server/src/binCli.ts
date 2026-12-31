@@ -43,6 +43,7 @@ import type { connectCommand, statusCommand, upCommand } from "./cli/up.ts";
 import type { updateCommand } from "./cli/update.ts";
 import type { usageCommand } from "./cli/usage.ts";
 import type { workflowCommand } from "./cli/workflow.ts";
+import type { boardCommand } from "./cli/board.ts";
 import { isServerRunning } from "./cli/serverStop.ts";
 import { hasCloudPublicConfig } from "./cloud/hasCloudPublicConfig.ts";
 import {
@@ -135,6 +136,7 @@ type LoadedCliSubcommand =
   | typeof feedbackCommand
   | typeof usageCommand
   | typeof workflowCommand
+  | typeof boardCommand
   | typeof upCommand
   | typeof statusCommand
   | typeof serviceCommand
@@ -250,6 +252,11 @@ function makeSubcommandEntries(
       name: "workflow",
       description: "Start, inspect and steer durable workflow runs on the running server.",
       load: () => import("./cli/workflow.ts").then((m) => m.workflowCommand),
+    },
+    {
+      name: "board",
+      description: "Read and change the Factory Board on the running server.",
+      load: () => import("./cli/board.ts").then((m) => m.boardCommand),
     },
     {
       name: "up",

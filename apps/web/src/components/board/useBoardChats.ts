@@ -1,9 +1,6 @@
 import {
-  BOARD_THREAD_GROUP,
   boardGroupChange,
   boxCanStart,
-  boxStartIds,
-  boxStartMessage,
   boxStartSettlement,
 } from "@t3tools/client-runtime/board/box";
 import { type BoardPoint, cascadedPositions } from "@t3tools/client-runtime/board/canvas";
@@ -15,7 +12,8 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { type BoardBox, BoardBoxId } from "@t3tools/contracts/board";
+import { type BoardBox, BoardBoxId, type BoardSubCanvasId } from "@t3tools/contracts/board";
+import { BOARD_THREAD_GROUP, boxStartIds, boxStartMessage } from "@t3tools/shared/board";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { useGT, useMessages } from "gt-react";
 
@@ -144,15 +142,20 @@ export function useStartBox(environmentId: EnvironmentId) {
 
 /**
  * R15: returns the function that brings existing chats onto the Board at a point, each as a Box
- * that is that chat. The server reads each chat's first message, model and location itself, so
- * the Box's prompt is the message exactly.
+ * that is that chat, part of `subCanvasId` when they were dropped on a Sub-canvas. The server
+ * reads each chat's first message, model and location itself, so the Box's prompt is the
+ * message exactly.
  */
 export function useAddChatsToBoard(environmentId: EnvironmentId) {
   const gt = useGT();
   const m = useMessages();
   const addChats = useOrchestrationCommand(boardEnvironment.addChats, { reportFailure: false });
   const setRelation = useSetBoardRelation(environmentId);
-  return async (threadIds: ReadonlyArray<ThreadId>, at: BoardPoint) => {
+  return async (
+    threadIds: ReadonlyArray<ThreadId>,
+    at: BoardPoint,
+    subCanvasId: BoardSubCanvasId | null,
+  ) => {
     if (threadIds.length === 0) return;
     const positions = cascadedPositions(at, threadIds.length);
     const result = await addChats({
@@ -162,7 +165,7 @@ export function useAddChatsToBoard(environmentId: EnvironmentId) {
           const position = positions[index];
           return position === undefined
             ? []
-            : [{ boxId: BoardBoxId.make(randomUUID()), threadId, ...position }];
+            : [{ boxId: BoardBoxId.make(randomUUID()), threadId, ...position, subCanvasId }];
         }),
       },
     });

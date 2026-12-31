@@ -3,7 +3,7 @@ import { shownBoard, unconfirmedBatches } from "@t3tools/client-runtime/board/ov
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { Board, BoardOperation } from "@t3tools/contracts/board";
+import type { Board, BoardEditOperation } from "@t3tools/contracts/board";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useGT, useMessages } from "gt-react";
 
@@ -64,7 +64,7 @@ export function useApplyBoard(environmentId: EnvironmentId) {
   const m = useMessages();
   const send = useOrchestrationCommand(boardEnvironment.apply, { reportFailure: false });
   return async (
-    operations: ReadonlyArray<BoardOperation>,
+    operations: ReadonlyArray<BoardEditOperation>,
   ): Promise<ReadonlyArray<boolean> | null> => {
     if (operations.length === 0) return [];
     const { setPending } = useBoardStore.getState();

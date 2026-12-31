@@ -3,15 +3,13 @@ import { BoardBoxId } from "@t3tools/contracts/board";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
+import { BOARD_THREAD_GROUP, boxStartIds, boxStartMessage } from "@t3tools/shared/board";
 
 import {
-  BOARD_THREAD_GROUP,
   boardGroupChange,
   boxCanStart,
   boxChatUsage,
   boxFinishedRunMs,
-  boxStartIds,
-  boxStartMessage,
   boxStartSettlement,
 } from "./boardBox.logic.ts";
 

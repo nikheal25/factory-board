@@ -1,6 +1,8 @@
 import {
   type BoardBox,
   BoardBoxId,
+  type BoardStep,
+  BoardStepId,
   type BoardSubCanvas,
   BoardSubCanvasId,
 } from "@t3tools/contracts/board";
@@ -11,16 +13,22 @@ import {
   BOARD_BOX_SIZE,
   boxPositionCentredOn,
   cascadedPositions,
+  fitViewport,
   freeArea,
+  freePlaceInSubCanvas,
   freePosition,
   panToShow,
   INITIAL_BOARD_VIEWPORT,
+  moveStepOperations,
   moveSubCanvasOperations,
   panViewport,
   resizedSubCanvas,
   screenToBoard,
+  stepArea,
+  stepAt,
+  stepSize,
   subCanvasAt,
-  subCanvasOfBox,
+  subCanvasUnder,
   wheelViewport,
   zoomViewport,
 } from "./boardCanvas.logic.ts";
@@ -35,6 +43,16 @@ const subCanvas = (id: string, x: number, y: number): BoardSubCanvas => ({
   colour: null,
 });
 
+const check = (id: string, x: number, y: number): BoardStep => ({
+  kind: "check",
+  id: BoardStepId.make(id),
+  x,
+  y,
+  subCanvasId: null,
+  question: "Ok?",
+  model: null,
+});
+
 const box = (id: string, x: number, y: number): BoardBox => ({
   id: BoardBoxId.make(id),
   x,
@@ -44,6 +62,7 @@ const box = (id: string, x: number, y: number): BoardBox => ({
   location: null,
   model: null,
   threadId: null,
+  subCanvasId: null,
 });
 
 describe("the Board's viewport", () => {
@@ -123,13 +142,65 @@ describe("the Board's viewport", () => {
 });
 
 describe("Boxes and Sub-canvases", () => {
-  it("R7: a Box is inside the Sub-canvas its centre is over, or outside every one", () => {
+  it("a step dropped with its centre over a Sub-canvas becomes part of it", () => {
     const subCanvases = [subCanvas("ci", 0, 0)];
 
-    expect(subCanvasOfBox(subCanvases, box("inside", 100, 100))?.id).toBe("ci");
-    expect(subCanvasOfBox(subCanvases, box("outside", 700, 100))).toBeNull();
+    expect(subCanvasUnder(subCanvases, stepArea(box("inside", 100, 100)))?.id).toBe("ci");
+    expect(subCanvasUnder(subCanvases, stepArea(box("outside", 700, 100)))).toBeNull();
     // Its corner is over the Sub-canvas but its centre is not.
-    expect(subCanvasOfBox(subCanvases, box("edge", 600 - 10, 100))).toBeNull();
+    expect(subCanvasUnder(subCanvases, stepArea(box("edge", 600 - 10, 100)))).toBeNull();
+  });
+
+  it("a step dragged into a Sub-canvas is stored as part of it, and one dragged out is not", () => {
+    const ci = subCanvas("ci", 0, 0);
+    const board = {
+      subCanvases: [ci],
+      boxes: [box("loose", 900, 100), { ...box("member", 100, 100), subCanvasId: ci.id }],
+      steps: [check("check", 900, 300)],
+    };
+
+    expect(moveStepOperations(board, BoardStepId.make("loose"), -800, 0)).toEqual([
+      { type: "box.update", id: "loose", x: 100, y: 100, subCanvasId: "ci" },
+    ]);
+    expect(moveStepOperations(board, BoardStepId.make("member"), 800, 0)).toEqual([
+      { type: "box.update", id: "member", x: 900, y: 100, subCanvasId: null },
+    ]);
+    expect(moveStepOperations(board, BoardStepId.make("check"), -800, 0)).toEqual([
+      { type: "step.update", id: "check", x: 100, y: 300, subCanvasId: "ci" },
+    ]);
+  });
+
+  it("a step moved without leaving its Sub-canvas only changes place", () => {
+    const ci = subCanvas("ci", 0, 0);
+    const board = {
+      subCanvases: [ci],
+      boxes: [{ ...box("member", 100, 100), subCanvasId: ci.id }],
+      steps: [],
+    };
+
+    expect(moveStepOperations(board, BoardStepId.make("member"), 16, 0)).toEqual([
+      { type: "box.update", id: "member", x: 116, y: 100 },
+    ]);
+    expect(moveStepOperations(board, BoardStepId.make("member"), 0, 0)).toEqual([]);
+  });
+
+  it("each kind of step is drawn at the design's size", () => {
+    expect(stepSize(box("box", 0, 0))).toEqual({ width: 300, height: 176 });
+    expect(stepSize(check("check", 0, 0))).toEqual({ width: 112, height: 112 });
+    expect(
+      stepSize({ ...check("human", 0, 0), kind: "humanApproval", text: "", approved: false }),
+    ).toEqual({ width: 216, height: 100 });
+    expect(
+      stepSize({ kind: "start", id: BoardStepId.make("s"), x: 0, y: 0, subCanvasId: null }),
+    ).toEqual({ width: 200, height: 62 });
+  });
+
+  it("R10: a Line that is being drawn ends on the step under the pointer", () => {
+    const board = { boxes: [box("a", 0, 0)], steps: [check("check", 400, 0)] };
+
+    expect(stepAt(board, { x: 10, y: 10 })?.id).toBe("a");
+    expect(stepAt(board, { x: 450, y: 50 })?.id).toBe("check");
+    expect(stepAt(board, { x: 350, y: 50 })).toBeNull();
   });
 
   it("R3: where two Sub-canvases overlap, the one drawn on top holds the point", () => {
@@ -140,22 +211,30 @@ describe("Boxes and Sub-canvases", () => {
     expect(subCanvasAt(subCanvases, { x: 2000, y: 50 })).toBeNull();
   });
 
-  it("R3: moving a Sub-canvas moves the Boxes in it and no others", () => {
+  it("R3: moving a Sub-canvas moves the steps that are part of it and no others", () => {
+    const ci = subCanvas("ci", 0, 0);
     const board = {
-      subCanvases: [subCanvas("ci", 0, 0)],
-      boxes: [box("inside", 100, 100), box("outside", 900, 100)],
+      subCanvases: [ci],
+      // Being drawn over a Sub-canvas does not make a step part of it.
+      boxes: [{ ...box("member", 100, 100), subCanvasId: ci.id }, box("over", 200, 200)],
+      steps: [{ ...check("check", 300, 100), subCanvasId: ci.id }],
     };
 
     const operations = moveSubCanvasOperations(board, BoardSubCanvasId.make("ci"), 50, -20);
 
     expect(operations).toEqual([
       { type: "subCanvas.update", id: "ci", x: 50, y: -20 },
-      { type: "box.update", id: "inside", x: 150, y: 80 },
+      { type: "box.update", id: "member", x: 150, y: 80 },
+      { type: "step.update", id: "check", x: 350, y: 80 },
     ]);
   });
 
   it("R3: a move of no distance sends nothing", () => {
-    const board = { subCanvases: [subCanvas("ci", 0, 0)], boxes: [box("inside", 100, 100)] };
+    const board = {
+      subCanvases: [subCanvas("ci", 0, 0)],
+      boxes: [box("inside", 100, 100)],
+      steps: [],
+    };
 
     expect(moveSubCanvasOperations(board, BoardSubCanvasId.make("ci"), 0, 0)).toEqual([]);
   });
@@ -223,6 +302,52 @@ describe("Boxes and Sub-canvases", () => {
 
     expect(freeArea(wanted, [])).toEqual({ x: 40, y: 40 });
     expect(position.x).toBeGreaterThanOrEqual(existing.x + existing.width);
-    expect(subCanvasOfBox([existing, added], inside)?.id).toBe(existing.id);
+    expect(subCanvasUnder([existing, added], stepArea(inside))?.id).toBe(existing.id);
+  });
+});
+
+describe("adding a step to a Sub-canvas", () => {
+  const ci = subCanvas("ci", 100, 100);
+  const size = { width: 200, height: 62 };
+
+  it("a step added to a Sub-canvas goes inside it, clear of the steps already there", () => {
+    const first = freePlaceInSubCanvas(ci, size, []);
+    const second = freePlaceInSubCanvas(ci, size, [{ ...first, ...size }]);
+
+    expect(first).toEqual({ x: 120, y: 158, height: 400 });
+    expect(second.y).toBe(first.y);
+    expect(second.x).toBeGreaterThanOrEqual(first.x + size.width + 14);
+    expect(subCanvasUnder([ci], { ...second, ...size })?.id).toBe("ci");
+  });
+
+  it("a full Sub-canvas grows downwards to hold the step", () => {
+    const full = [{ x: 100, y: 100, width: 600, height: 400 }];
+
+    const place = freePlaceInSubCanvas(ci, size, full);
+
+    expect(place.height).toBeGreaterThan(ci.height);
+    expect(place.y + size.height).toBeLessThan(ci.y + place.height);
+    expect(place.y).toBeGreaterThanOrEqual(ci.y + ci.height);
+  });
+});
+
+describe("Fit", () => {
+  it("R2: Fit shows everything on the Board, centred, and never enlarges it past 100%", () => {
+    const page = { width: 1000, height: 600 };
+    const small = fitViewport([{ x: 100, y: 100, width: 300, height: 176 }], page);
+    const large = fitViewport(
+      [
+        { x: 0, y: 0, width: 300, height: 176 },
+        { x: 3700, y: 2000, width: 300, height: 176 },
+      ],
+      page,
+    );
+
+    expect(small.zoom).toBe(1);
+    expect(screenToBoard(small, { x: 500, y: 300 })).toEqual({ x: 250, y: 188 });
+    expect(large.zoom).toBeLessThan(1);
+    expect(screenToBoard(large, { x: 500, y: 300 }).x).toBeCloseTo(2000);
+    expect(screenToBoard(large, { x: 500, y: 300 }).y).toBeCloseTo(1088);
+    expect(fitViewport([], page)).toBe(INITIAL_BOARD_VIEWPORT);
   });
 });

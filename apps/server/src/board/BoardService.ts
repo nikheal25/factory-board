@@ -33,11 +33,14 @@ import * as BoardChatReader from "./BoardChatReader.ts";
 export class BoardService extends Context.Service<
   BoardService,
   {
+    /** The Board as it is stored right now. */
+    readonly read: Effect.Effect<Board, BoardStorageError>;
     /** The whole Board once, then every accepted batch of operations, for as long as it is read. */
     readonly subscribe: () => Stream.Stream<BoardStreamItem, BoardStorageError>;
     /**
      * Applies the operations in order, stores the result and tells every subscriber. R4: a start
      * is taken back only when T3 Code has no such thread; when it has, the Box becomes that chat.
+     * Operations from a client or an agent must be decoded as `BoardEditOperation` first.
      */
     readonly apply: (
       operations: ReadonlyArray<BoardOperation>,
@@ -111,6 +114,28 @@ const make = Effect.gen(function* () {
       : ({ type: "box.setThread", id: operation.id, threadId: operation.threadId } as const);
   });
 
+  // R8, R10: a Line drawn from a Box that already finished carries its OUTPUT at once. A Box
+  // whose chat is working, or whose latest turn finished and is not the Box's OUTPUT yet, has a
+  // newer OUTPUT coming, and that one goes along the Line instead. Read while the Board is held,
+  // so that OUTPUT cannot be stored between this read and the Line.
+  const carrying = Effect.fn("BoardService.carrying")(function* (
+    board: Board,
+    operation: BoardOperation,
+  ) {
+    if (operation.type !== "line.add") return operation;
+    const from = board.boxes.find((box) => box.id === operation.line.from);
+    const line = { type: operation.type, line: operation.line };
+    if (from === undefined || from.threadId === null || from.output === undefined) return line;
+    const { threadId, output } = from;
+    const carry = yield* Effect.gen(function* () {
+      const chat = yield* chats.read(threadId);
+      if (chat === null || chat.working) return false;
+      const latest = yield* chats.latestOutput(threadId);
+      return latest === null || latest.runId === output.runId;
+    }).pipe(Effect.orElseSucceed(() => false));
+    return { ...line, carry };
+  });
+
   const apply: BoardService["Service"]["apply"] = Effect.fn("BoardService.apply")(
     function* (operations) {
       const asked = yield* Effect.forEach(operations, settled);
@@ -118,8 +143,9 @@ const make = Effect.gen(function* () {
       return yield* SynchronizedRef.modifyEffect(state, (stored) =>
         Effect.gen(function* () {
           const board = yield* loaded(stored);
-          const result = applyBoardOperations(board, kept);
-          const accepted = kept.filter((_, index) => result.applied[index]);
+          const carried = yield* Effect.forEach(kept, (operation) => carrying(board, operation));
+          const result = applyBoardOperations(board, carried);
+          const accepted = carried.filter((_, index) => result.applied[index]);
           if (accepted.length > 0) {
             yield* store(result.board);
             yield* PubSub.publish(changes, {
@@ -173,6 +199,7 @@ const make = Effect.gen(function* () {
           location: read.location,
           model: read.model,
           threadId: chat.threadId,
+          subCanvasId: chat.subCanvasId ?? null,
         });
       }
       const { applied } = yield* apply(boxes.map((box) => ({ type: "box.add", box })));
@@ -180,7 +207,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  return BoardService.of({ subscribe, apply, addChats });
+  return BoardService.of({ read: current, subscribe, apply, addChats });
 });
 
 /** The Board stored in the server's state directory. Needs `ServerConfig` and `BoardChatReader`. */

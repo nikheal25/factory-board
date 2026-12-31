@@ -1,6 +1,8 @@
+import * as Effect from "effect/Effect";
+
 import * as Schema from "effect/Schema";
 
-import { ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { ProjectId, RunId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { ProjectIconColor } from "./project.ts";
 
@@ -11,9 +13,37 @@ import { ProjectIconColor } from "./project.ts";
 export const BoardSubCanvasId = TrimmedNonEmptyString.pipe(Schema.brand("BoardSubCanvasId"));
 export type BoardSubCanvasId = typeof BoardSubCanvasId.Type;
 
-/** Identifies one Box. The client that adds the Box makes the id. */
-export const BoardBoxId = TrimmedNonEmptyString.pipe(Schema.brand("BoardBoxId"));
-export type BoardBoxId = typeof BoardBoxId.Type;
+/**
+ * Identifies one step: a Box, a Check, a Human approval or a Start. Whoever adds the step makes
+ * the id. No two steps share an id, whatever their kinds, so a Line can name either end by id.
+ */
+export const BoardStepId = TrimmedNonEmptyString.pipe(Schema.brand("BoardStepId"));
+export type BoardStepId = typeof BoardStepId.Type;
+
+/** Identifies one Box. A Box is a step, so this is a step id. */
+export const BoardBoxId = BoardStepId;
+export type BoardBoxId = BoardStepId;
+
+/** Identifies one Line. Whoever draws the Line makes the id. */
+export const BoardLineId = TrimmedNonEmptyString.pipe(Schema.brand("BoardLineId"));
+export type BoardLineId = typeof BoardLineId.Type;
+
+/**
+ * Identifies one OUTPUT on its way to one step. It is made from what caused it (the turn and the
+ * Line), so the same cause never makes a second delivery, and T3 Code is asked with ids made from
+ * it, so asking again after a restart never sends a second message.
+ */
+export const BoardDeliveryId = TrimmedNonEmptyString.pipe(Schema.brand("BoardDeliveryId"));
+export type BoardDeliveryId = typeof BoardDeliveryId.Type;
+
+// A Board stored before a list existed has no such key. It is read as an empty list.
+const listOf = <S extends Schema.Top>(item: S) =>
+  Schema.Array(item).pipe(Schema.withDecodingDefault(Effect.succeed([])));
+
+// Owner's words, section 11: a step dropped into a Sub-canvas is part of it. Null is a loose step.
+const SubCanvasMembership = Schema.NullOr(BoardSubCanvasId).pipe(
+  Schema.withDecodingDefault(Effect.succeed(null)),
+);
 
 /**
  * R16: a Sub-canvas can be given a colour. The colours are the ones T3 Code already offers for a
@@ -53,8 +83,91 @@ export const BoardBox = Schema.Struct({
   model: Schema.NullOr(ModelSelection),
   threadId: Schema.NullOr(ThreadId),
   startingThreadId: Schema.optionalKey(ThreadId),
+  subCanvasId: SubCanvasMembership,
+  // R9: the final response of the chat's latest finished turn, and the turn it is of.
+  output: Schema.optionalKey(Schema.Struct({ runId: RunId, text: Schema.String })),
 });
 export type BoardBox = typeof BoardBox.Type;
+
+/** The answer of a Check's LLM call. `failed`: the call failed or did not say yes or no. */
+export const BoardCheckAnswer = Schema.Literals(["yes", "no", "failed"]);
+export type BoardCheckAnswer = typeof BoardCheckAnswer.Type;
+
+/**
+ * R11: the yes/no decision step. `model` is the model its one LLM call uses, chosen the way T3
+ * Code chooses models. `last` is the answer of its latest call and the reason that call gave.
+ */
+export const BoardCheck = Schema.Struct({
+  kind: Schema.Literal("check"),
+  id: BoardStepId,
+  x: Schema.Finite,
+  y: Schema.Finite,
+  subCanvasId: SubCanvasMembership,
+  question: Schema.String,
+  model: Schema.NullOr(ModelSelection),
+  last: Schema.optionalKey(Schema.Struct({ answer: BoardCheckAnswer, reason: Schema.String })),
+});
+export type BoardCheck = typeof BoardCheck.Type;
+
+/**
+ * R12: the step where the owner is required. `text` is what he is asked. `approved` says he
+ * approved the OUTPUT that reached it last; it is waiting while a delivery to it is on the Board.
+ */
+export const BoardHumanApproval = Schema.Struct({
+  kind: Schema.Literal("humanApproval"),
+  id: BoardStepId,
+  x: Schema.Finite,
+  y: Schema.Finite,
+  subCanvasId: SubCanvasMembership,
+  text: Schema.String,
+  approved: Schema.Boolean,
+});
+export type BoardHumanApproval = typeof BoardHumanApproval.Type;
+
+/**
+ * Owner's words, section 11: the design's start node. Running it sends an empty OUTPUT along its
+ * Lines, so the steps they point to start. No Line points to a Start.
+ */
+export const BoardStart = Schema.Struct({
+  kind: Schema.Literal("start"),
+  id: BoardStepId,
+  x: Schema.Finite,
+  y: Schema.Finite,
+  subCanvasId: SubCanvasMembership,
+});
+export type BoardStart = typeof BoardStart.Type;
+
+/** A step that is not a Box: it has no chat. */
+export const BoardStep = Schema.Union([BoardCheck, BoardHumanApproval, BoardStart]);
+export type BoardStep = typeof BoardStep.Type;
+
+/**
+ * R10: a connection from one step to another. `branch` is set on a Line that leaves a Check, and
+ * only there: the answer of the Check that this Line carries the OUTPUT for.
+ */
+export const BoardLine = Schema.Struct({
+  id: BoardLineId,
+  from: BoardStepId,
+  to: BoardStepId,
+  branch: Schema.optionalKey(Schema.Literals(["yes", "no"])),
+});
+export type BoardLine = typeof BoardLine.Type;
+
+/**
+ * One OUTPUT on its way to the step `to`. It stays on the Board until that step has taken it, so
+ * a server restart loses none. `from` is the Box whose OUTPUT it is; null when a run started it.
+ * `workflowRunId` is set once a Human approval has asked the owner, with the T3 workflow run that
+ * asks. `failed` says why T3 Code could not take it; a failed delivery is not sent again.
+ */
+export const BoardDelivery = Schema.Struct({
+  id: BoardDeliveryId,
+  to: BoardStepId,
+  text: Schema.String,
+  from: Schema.NullOr(BoardStepId),
+  workflowRunId: Schema.optionalKey(Schema.String),
+  failed: Schema.optionalKey(Schema.String),
+});
+export type BoardDelivery = typeof BoardDelivery.Type;
 
 /**
  * R2: the one Board. Later entries of each list are drawn over earlier ones. `revision` counts the
@@ -65,15 +178,17 @@ export const Board = Schema.Struct({
   revision: Schema.Finite,
   subCanvases: Schema.Array(BoardSubCanvas),
   boxes: Schema.Array(BoardBox),
+  steps: listOf(BoardStep),
+  lines: listOf(BoardLine),
+  deliveries: listOf(BoardDelivery),
 });
 export type Board = typeof Board.Type;
 
 /**
- * One change to the Board. The server applies operations in the order it accepts them and sends the
- * same operations to every subscriber, so a change costs its own size on the wire and not the size of
- * the Board. An absent key in an update leaves that property as it is.
+ * One change to the Board that a client or an agent may ask for. An absent key in an update
+ * leaves that property as it is.
  */
-export const BoardOperation = Schema.Union([
+export const BoardEditOperation = Schema.Union([
   Schema.Struct({ type: Schema.Literal("subCanvas.add"), subCanvas: BoardSubCanvas }),
   Schema.Struct({
     type: Schema.Literal("subCanvas.update"),
@@ -92,6 +207,7 @@ export const BoardOperation = Schema.Union([
     id: BoardBoxId,
     x: Schema.optionalKey(Schema.Finite),
     y: Schema.optionalKey(Schema.Finite),
+    subCanvasId: Schema.optionalKey(Schema.NullOr(BoardSubCanvasId)),
     prompt: Schema.optionalKey(Schema.String),
     skill: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
     location: Schema.optionalKey(Schema.NullOr(ProjectId)),
@@ -115,7 +231,87 @@ export const BoardOperation = Schema.Union([
   Schema.Struct({ type: Schema.Literal("box.releaseStart"), id: BoardBoxId, threadId: ThreadId }),
   // Gives a Box that has no chat its chat, unless a start asked for another thread.
   Schema.Struct({ type: Schema.Literal("box.setThread"), id: BoardBoxId, threadId: ThreadId }),
+  Schema.Struct({ type: Schema.Literal("step.add"), step: BoardStep }),
+  // `question` and `model` change a Check and `text` a Human approval; a step ignores the others.
+  Schema.Struct({
+    type: Schema.Literal("step.update"),
+    id: BoardStepId,
+    x: Schema.optionalKey(Schema.Finite),
+    y: Schema.optionalKey(Schema.Finite),
+    subCanvasId: Schema.optionalKey(Schema.NullOr(BoardSubCanvasId)),
+    question: Schema.optionalKey(Schema.String),
+    model: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+    text: Schema.optionalKey(Schema.String),
+  }),
+  Schema.Struct({ type: Schema.Literal("step.remove"), id: BoardStepId }),
+  // `carry` is the server's: it sets it when the Line leaves a Box whose chat is not working, so
+  // the OUTPUT the Box already has goes along the new Line at once.
+  Schema.Struct({
+    type: Schema.Literal("line.add"),
+    line: BoardLine,
+    carry: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({ type: Schema.Literal("line.remove"), id: BoardLineId }),
+  // Runs one step: a Box starts, or takes its prompt again in its chat; a Start sends along its
+  // Lines. `runId` is made by whoever asks and names what this run sends.
+  Schema.Struct({
+    type: Schema.Literal("step.run"),
+    id: BoardStepId,
+    runId: TrimmedNonEmptyString,
+  }),
+  // R20: runs a Sub-canvas by running each of its steps that no Line points to.
+  Schema.Struct({
+    type: Schema.Literal("subCanvas.run"),
+    id: BoardSubCanvasId,
+    runId: TrimmedNonEmptyString,
+  }),
 ]);
+export type BoardEditOperation = typeof BoardEditOperation.Type;
+
+/**
+ * One change the server makes as work flows along the Lines. Clients receive these and never
+ * send them, so an OUTPUT or an answer on the Board is always one T3 Code produced.
+ */
+export const BoardFlowOperation = Schema.Union([
+  // R9, R10: the Box's turn finished with this final response. It goes along every Line that
+  // leaves the Box. A turn the Box already has the OUTPUT of changes nothing.
+  Schema.Struct({
+    type: Schema.Literal("box.setOutput"),
+    id: BoardBoxId,
+    runId: RunId,
+    text: Schema.String,
+  }),
+  // The step took the delivery.
+  Schema.Struct({ type: Schema.Literal("delivery.done"), id: BoardDeliveryId }),
+  Schema.Struct({
+    type: Schema.Literal("delivery.fail"),
+    id: BoardDeliveryId,
+    reason: Schema.String,
+  }),
+  // R12: the owner was asked, by this T3 workflow run.
+  Schema.Struct({
+    type: Schema.Literal("delivery.ask"),
+    id: BoardDeliveryId,
+    workflowRunId: Schema.String,
+  }),
+  // R11: the Check's LLM call answered. Yes or no sends the OUTPUT along the Line for it.
+  Schema.Struct({
+    type: Schema.Literal("check.settle"),
+    id: BoardDeliveryId,
+    answer: BoardCheckAnswer,
+    reason: Schema.String,
+  }),
+  // R12: the owner approved. The OUTPUT goes along the step's Lines.
+  Schema.Struct({ type: Schema.Literal("humanApproval.approve"), id: BoardDeliveryId }),
+]);
+export type BoardFlowOperation = typeof BoardFlowOperation.Type;
+
+/**
+ * One change to the Board. The server applies operations in the order it accepts them and sends the
+ * same operations to every subscriber, so a change costs its own size on the wire and not the size of
+ * the Board.
+ */
+export const BoardOperation = Schema.Union([BoardEditOperation, BoardFlowOperation]);
 export type BoardOperation = typeof BoardOperation.Type;
 
 /** Subscribing to the Board takes nothing: an environment has one Board (R2). */
@@ -137,9 +333,9 @@ export const BoardStreamItem = Schema.Union([
 ]);
 export type BoardStreamItem = typeof BoardStreamItem.Type;
 
-/** Operations to apply to the Board, in order. */
+/** Operations to apply to the Board, in order. Only the changes a client may ask for. */
 export const BoardApplyInput = Schema.Struct({
-  operations: Schema.Array(BoardOperation),
+  operations: Schema.Array(BoardEditOperation),
 });
 export type BoardApplyInput = typeof BoardApplyInput.Type;
 
@@ -162,6 +358,7 @@ export const BoardAddChatsInput = Schema.Struct({
       threadId: ThreadId,
       x: Schema.Finite,
       y: Schema.Finite,
+      subCanvasId: Schema.optionalKey(Schema.NullOr(BoardSubCanvasId)),
     }),
   ),
 });
@@ -172,6 +369,56 @@ export const BoardAddChatsResult = Schema.Struct({
   boxes: Schema.Array(BoardBox),
 });
 export type BoardAddChatsResult = typeof BoardAddChatsResult.Type;
+
+/**
+ * R14: a Sub-canvas as a file the owner can keep and share. It holds what is needed to recreate
+ * the Sub-canvas and nothing of a run: no chat, no OUTPUT, no answer and no location, which the
+ * owner gives when he imports it. Positions are measured from the Sub-canvas's top left corner.
+ */
+export const BoardSubCanvasFile = Schema.Struct({
+  factoryBoardSubCanvas: Schema.Literal(1),
+  name: Schema.String,
+  width: Schema.Finite,
+  height: Schema.Finite,
+  colour: Schema.NullOr(BoardSubCanvasColour),
+  boxes: Schema.Array(
+    Schema.Struct({
+      id: BoardStepId,
+      x: Schema.Finite,
+      y: Schema.Finite,
+      prompt: Schema.String,
+      skill: Schema.NullOr(TrimmedNonEmptyString),
+      model: Schema.NullOr(ModelSelection),
+    }),
+  ),
+  steps: Schema.Array(
+    Schema.Union([
+      Schema.Struct({
+        kind: Schema.Literal("check"),
+        id: BoardStepId,
+        x: Schema.Finite,
+        y: Schema.Finite,
+        question: Schema.String,
+        model: Schema.NullOr(ModelSelection),
+      }),
+      Schema.Struct({
+        kind: Schema.Literal("humanApproval"),
+        id: BoardStepId,
+        x: Schema.Finite,
+        y: Schema.Finite,
+        text: Schema.String,
+      }),
+      Schema.Struct({
+        kind: Schema.Literal("start"),
+        id: BoardStepId,
+        x: Schema.Finite,
+        y: Schema.Finite,
+      }),
+    ]),
+  ),
+  lines: Schema.Array(BoardLine),
+});
+export type BoardSubCanvasFile = typeof BoardSubCanvasFile.Type;
 
 /** The Board's stored file could not be read, decoded or written. */
 export class BoardStorageError extends Schema.TaggedError<BoardStorageError>()(

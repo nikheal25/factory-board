@@ -1,29 +1,24 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { BoardPoint } from "@t3tools/client-runtime/board/canvas";
 import { resolveProviderSkillsForCwd } from "@t3tools/client-runtime/providerSkills";
-import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import { type BoardBox, BoardBoxId, type BoardOperation } from "@t3tools/contracts/board";
+import {
+  type BoardBox,
+  BoardBoxId,
+  type BoardEditOperation,
+  type BoardSubCanvasId,
+} from "@t3tools/contracts/board";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
-import { createModelSelection } from "@t3tools/shared/model";
 import { T, useGT } from "gt-react";
 import { useId, useState } from "react";
 
-import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { randomUUID } from "../../lib/utils";
-import { getCustomModelOptionsByInstance, selectsPlanAgent } from "../../modelSelection";
-import { providerInstanceEntriesFor } from "../../providerInstances";
 import { searchProviderSkills } from "../../providerSkillSearch";
 import { useProjects } from "../../state/entities";
-import { useManagedPolicy } from "../../state/managedPolicy";
 import { providersIgnoringCheckedAtAtom } from "../../state/server";
 import { textDirection } from "../../textDirection";
-import { ProviderModelPicker } from "../chat/ProviderModelPicker";
-import { TraitsPicker } from "../chat/TraitsPicker";
 import { useProviderWorkspaceSnapshotRefresh } from "../chat/useProviderWorkspaceSnapshotRefresh";
-import { SETTINGS_PICKER_TRIGGER_CLASSNAME } from "../settings/settingsLayout";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -37,11 +32,20 @@ import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
+import { BoardModelField, useBoardModel } from "./BoardModelField";
 import { useApplyBoard } from "./useBoard";
 
-/** What the Box dialog was opened for: a new Box at a point of the Board, or a Box to edit. */
+/**
+ * What the Box dialog was opened for: a new Box at a point of the Board, part of a Sub-canvas or
+ * of none, or a Box to edit. `before` are operations sent with the new Box, ahead of it.
+ */
 export type BoardBoxDialogRequest =
-  | { readonly mode: "add"; readonly at: BoardPoint }
+  | {
+      readonly mode: "add";
+      readonly at: BoardPoint;
+      readonly subCanvasId: BoardSubCanvasId | null;
+      readonly before: ReadonlyArray<BoardEditOperation>;
+    }
   | { readonly mode: "edit"; readonly box: BoardBox };
 
 // R4: the four things a Box has, and nothing else.
@@ -71,9 +75,7 @@ export function BoardBoxDialog(props: {
   const [draft, setDraft] = useState<BoxDraft>(opened);
   const [saving, setSaving] = useState(false);
 
-  const settings = useEnvironmentSettings(environmentId);
   const providers = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
-  const managedPolicy = useManagedPolicy(environmentId);
   // A location that was archived after it was chosen stays listed, so the Box still shows it.
   const projects = useProjects().filter(
     (project) =>
@@ -81,22 +83,7 @@ export function BoardBoxDialog(props: {
       (project.archivedAt == null || project.id === draft.location),
   );
   const project = projects.find((candidate) => candidate.id === draft.location) ?? null;
-
-  const instanceEntries = providerInstanceEntriesFor(providers, settings, project?.id ?? null);
-  const draftModel = draft.model;
-  const selection =
-    draftModel !== null &&
-    instanceEntries.some((entry) => entry.instanceId === draftModel.instanceId && entry.enabled)
-      ? draftModel
-      : scheduledTaskDefaultModel({ settings, providers, managedPolicy }, project);
-  const activeEntry = instanceEntries.find((entry) => entry.instanceId === selection?.instanceId);
-  const modelOptionsByInstance = getCustomModelOptionsByInstance(
-    settings,
-    providers,
-    selection?.instanceId,
-    selection?.model,
-    { keepHiddenSelection: true },
-  );
+  const selection = useBoardModel(environmentId, project, draft.model);
 
   // R18: the skills T3 Code lists for the chosen provider in the chosen location, as its composer
   // offers them. The folder's own skills are scanned while the dialog is open.
@@ -135,23 +122,32 @@ export function BoardBoxDialog(props: {
       ...(next.location === opened.location ? {} : { location: next.location }),
       ...(sameModel(next.model, opened.model) ? {} : { model: next.model }),
     };
-    const operation: BoardOperation =
+    const operations: ReadonlyArray<BoardEditOperation> =
       request.mode === "add"
-        ? {
-            type: "box.add",
-            box: { id: BoardBoxId.make(randomUUID()), ...request.at, ...next, threadId: null },
-          }
-        : { type: "box.update", id: request.box.id, ...changes };
+        ? [
+            ...request.before,
+            {
+              type: "box.add",
+              box: {
+                id: BoardBoxId.make(randomUUID()),
+                ...request.at,
+                subCanvasId: request.subCanvasId,
+                ...next,
+                threadId: null,
+              },
+            },
+          ]
+        : [{ type: "box.update", id: request.box.id, ...changes }];
     if (request.mode === "edit" && Object.keys(changes).length === 0) {
       onClose();
       return;
     }
     setSaving(true);
-    const applied = await apply([operation]);
+    const applied = await apply(operations);
     setSaving(false);
     // What was typed stays open until the Board holds it, so a refused change loses no text.
     if (applied === null) return;
-    if (applied[0] !== true && request.mode === "edit") {
+    if (applied.at(-1) !== true && request.mode === "edit") {
       toastManager.add({
         type: "error",
         title: gt`The Box was not changed`,
@@ -228,52 +224,12 @@ export function BoardBoxDialog(props: {
                 <Label>
                   <T>Model</T>
                 </Label>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <ProviderModelPicker
-                    // With no provider there is nothing to pick; the picker then shows its own empty state.
-                    activeInstanceId={
-                      selection?.instanceId ??
-                      instanceEntries[0]?.instanceId ??
-                      ("" as ProviderInstanceId)
-                    }
-                    environmentId={environmentId}
-                    instanceEntries={instanceEntries}
-                    isComposerOwned={false}
-                    lockedProvider={null}
-                    model={selection?.model ?? ""}
-                    modelOptionsByInstance={modelOptionsByInstance}
-                    settingLabel={gt`Model`}
-                    triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                    workspaceCwd={project?.workspaceRoot ?? null}
-                    onInstanceModelChange={(instanceId, model) =>
-                      setDraft((current) => ({
-                        ...current,
-                        model: createModelSelection(instanceId, model),
-                      }))
-                    }
-                  />
-                  {selection && activeEntry ? (
-                    <TraitsPicker
-                      allowPromptInjectedEffort={false}
-                      includePlanAgent={selectsPlanAgent(selection.options)}
-                      model={selection.model}
-                      modelOptions={selection.options ?? []}
-                      models={activeEntry.models}
-                      provider={activeEntry.driverKind}
-                      triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                      onModelOptionsChange={(options) =>
-                        setDraft((current) => ({
-                          ...current,
-                          model: createModelSelection(
-                            selection.instanceId,
-                            selection.model,
-                            options,
-                          ),
-                        }))
-                      }
-                    />
-                  ) : null}
-                </div>
+                <BoardModelField
+                  environmentId={environmentId}
+                  project={project}
+                  selection={selection}
+                  onChange={(model) => setDraft((current) => ({ ...current, model }))}
+                />
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor={`${formId}-skill`}>

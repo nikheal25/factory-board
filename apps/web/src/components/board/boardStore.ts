@@ -1,7 +1,11 @@
-import { type BoardViewport, INITIAL_BOARD_VIEWPORT } from "@t3tools/client-runtime/board/canvas";
+import {
+  type BoardPoint,
+  type BoardViewport,
+  INITIAL_BOARD_VIEWPORT,
+} from "@t3tools/client-runtime/board/canvas";
 import type { PendingBoardBatch } from "@t3tools/client-runtime/board/overlay";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { BoardBoxId, BoardSubCanvasId } from "@t3tools/contracts/board";
+import type { BoardLineId, BoardStepId, BoardSubCanvasId } from "@t3tools/contracts/board";
 import { create } from "zustand";
 
 /**
@@ -11,7 +15,8 @@ import { create } from "zustand";
 export type BoardGesture =
   | {
       readonly kind: "move";
-      readonly boxIds: ReadonlySet<BoardBoxId>;
+      /** The Boxes and other steps that move: one step, or every step of a Sub-canvas. */
+      readonly stepIds: ReadonlySet<BoardStepId>;
       readonly subCanvasId: BoardSubCanvasId | null;
       /** How far the things have been dragged, in Board units. */
       readonly dx: number;
@@ -22,6 +27,15 @@ export type BoardGesture =
       readonly subCanvasId: BoardSubCanvasId;
       readonly dx: number;
       readonly dy: number;
+    }
+  | {
+      /** A Line being drawn from a step: it ends at `start` moved by `dx` and `dy`. */
+      readonly kind: "line";
+      readonly from: BoardStepId;
+      readonly subCanvasId: null;
+      readonly start: BoardPoint;
+      readonly dx: number;
+      readonly dy: number;
     };
 
 interface BoardStore {
@@ -30,6 +44,8 @@ interface BoardStore {
   /** This client's operations the server has not sent back yet, per environment. */
   readonly pending: Readonly<Record<string, ReadonlyArray<PendingBoardBatch>>>;
   readonly gesture: BoardGesture | null;
+  /** The Line the owner clicked, which then shows its remove control. */
+  readonly selectedLine: BoardLineId | null;
   readonly setViewport: (
     environmentId: EnvironmentId,
     update: (viewport: BoardViewport) => BoardViewport,
@@ -39,6 +55,7 @@ interface BoardStore {
     update: (pending: ReadonlyArray<PendingBoardBatch>) => ReadonlyArray<PendingBoardBatch>,
   ) => void;
   readonly setGesture: (gesture: BoardGesture | null) => void;
+  readonly selectLine: (id: BoardLineId | null) => void;
 }
 
 const NO_PENDING: ReadonlyArray<PendingBoardBatch> = [];
@@ -48,6 +65,7 @@ export const useBoardStore = create<BoardStore>((set) => ({
   viewports: {},
   pending: {},
   gesture: null,
+  selectedLine: null,
   setViewport: (environmentId, update) =>
     set((state) => {
       const current = state.viewports[environmentId] ?? INITIAL_BOARD_VIEWPORT;
@@ -63,6 +81,8 @@ export const useBoardStore = create<BoardStore>((set) => ({
       return next === current ? state : { pending: { ...state.pending, [environmentId]: next } };
     }),
   setGesture: (gesture) => set({ gesture }),
+  selectLine: (selectedLine) =>
+    set((state) => (state.selectedLine === selectedLine ? state : { selectedLine })),
 }));
 
 /** The viewport of an environment's Board on this client. */
@@ -79,9 +99,20 @@ export const selectBoardPending =
 
 type MoveGesture = Extract<BoardGesture, { readonly kind: "move" }>;
 
-/** The move a Box is part of right now, or null. Its `dx` and `dy` say how far it has gone. */
-export function boxMoveGesture(gesture: BoardGesture | null, id: BoardBoxId): MoveGesture | null {
-  return gesture?.kind === "move" && gesture.boxIds.has(id) ? gesture : null;
+/** The move a step is part of right now, or null. Its `dx` and `dy` say how far it has gone. */
+export function stepMoveGesture(gesture: BoardGesture | null, id: BoardStepId): MoveGesture | null {
+  return gesture?.kind === "move" && gesture.stepIds.has(id) ? gesture : null;
+}
+
+/** The move that is taking either end of a Line with it right now, or null. */
+export function lineMoveGesture(
+  gesture: BoardGesture | null,
+  from: BoardStepId,
+  to: BoardStepId,
+): MoveGesture | null {
+  return gesture?.kind === "move" && (gesture.stepIds.has(from) || gesture.stepIds.has(to))
+    ? gesture
+    : null;
 }
 
 /** The gesture a Sub-canvas is part of right now, or null. */

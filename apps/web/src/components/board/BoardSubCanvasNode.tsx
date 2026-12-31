@@ -2,41 +2,78 @@ import {
   arrowKeyStep,
   moveSubCanvasOperations,
   resizedSubCanvas,
-  subCanvasOfBox,
+  stepsOfSubCanvas,
 } from "@t3tools/client-runtime/board/canvas";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { BoardSubCanvas } from "@t3tools/contracts/board";
+import type { BoardSubCanvas, BoardSubCanvasId } from "@t3tools/contracts/board";
+import { exportSubCanvas } from "@t3tools/shared/board";
 import { T, useGT, useMessages } from "gt-react";
-import { GripVerticalIcon, MoveDiagonal2Icon, PaletteIcon, Trash2Icon } from "lucide-react";
+import {
+  DownloadIcon,
+  EllipsisIcon,
+  GripVerticalIcon,
+  MoveDiagonal2Icon,
+  PaletteIcon,
+  Trash2Icon,
+} from "lucide-react";
 import { memo, useRef, useState } from "react";
 
 import { cn } from "../../lib/utils";
 import { PROJECT_ICON_COLORS } from "../../projectIconColors";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
-import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import {
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuSeparator,
+  MenuSub,
+  MenuSubPopup,
+  MenuSubTrigger,
+  MenuTrigger,
+} from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { subCanvasColourClass } from "./boardColours";
 import { subCanvasGesture, useBoardStore } from "./boardStore";
 import { readShownBoard, useApplyBoard } from "./useBoard";
 import { BOARD_CONTROL_PROPS, useBoardPointerDrag } from "./useBoardPointerDrag";
+import { useRunBoard } from "./useBoardSteps";
+
+// As T3 Code saves a theme to a file (apps/web/src/components/settings/ThemeSettings.tsx).
+function downloadSubCanvasFile(filename: string, contents: string): void {
+  const url = URL.createObjectURL(new Blob([contents], { type: "application/json" }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  // Delay revocation so browsers can open the download stream.
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
+const NO_COLOUR = "none";
 
 /**
- * One Sub-canvas on the Board: a named, coloured area that groups the Boxes drawn in it (R3, R16).
- * It can be renamed, moved with its Boxes, resized, coloured and removed. Removing it leaves its
- * Boxes on the Board, as removing an Excalidraw frame leaves what was in it.
- * It is memoised and reads only its own Sub-canvas, so a change elsewhere does not redraw it.
+ * One Sub-canvas: a named, coloured group of steps (R3, R16). A step is part of it because that
+ * is stored with the step, not because of where it is drawn. It is renamed, moved with its
+ * steps, resized, coloured, run (R20), reused and exported (R14), and removed without its steps.
  */
 export const BoardSubCanvasNode = memo(function BoardSubCanvasNode(props: {
   readonly environmentId: EnvironmentId;
   readonly subCanvas: BoardSubCanvas;
   readonly canEdit: boolean;
+  /** Opens the dialog that adds a Box to this Sub-canvas. Keep its identity stable. */
+  readonly onAddBox: (id: BoardSubCanvasId) => void;
+  /** Opens the dialog that uses this Sub-canvas at another location. Keep its identity stable. */
+  readonly onUseElsewhere: (id: BoardSubCanvasId) => void;
 }) {
   const { environmentId, subCanvas, canEdit } = props;
   const gt = useGT();
   const m = useMessages();
   const gesture = useBoardStore((state) => subCanvasGesture(state.gesture, subCanvas.id));
   const apply = useApplyBoard(environmentId);
+  const { runSubCanvas } = useRunBoard(environmentId);
   const [nameDraft, setNameDraft] = useState<string | null>(null);
   const nameCancelled = useRef(false);
 
@@ -61,12 +98,8 @@ export const BoardSubCanvasNode = memo(function BoardSubCanvasNode(props: {
       return {
         kind: "move",
         subCanvasId: subCanvas.id,
-        // R3: the Boxes in the Sub-canvas go with it.
-        boxIds: new Set(
-          board.boxes
-            .filter((box) => subCanvasOfBox(board.subCanvases, box)?.id === subCanvas.id)
-            .map((box) => box.id),
-        ),
+        // R3: the steps that are part of the Sub-canvas go with it.
+        stepIds: new Set(stepsOfSubCanvas(board, subCanvas.id).map((step) => step.id)),
         dx: 0,
         dy: 0,
       };
@@ -136,7 +169,7 @@ export const BoardSubCanvasNode = memo(function BoardSubCanvasNode(props: {
           />
         ) : null}
         <div
-          className="min-w-0 flex-1 rounded-md text-sm font-medium focus-within:bg-background/80"
+          className="min-w-24 flex-1 rounded-md text-sm font-medium focus-within:bg-background/80"
           {...BOARD_CONTROL_PROPS}
         >
           <Input
@@ -155,84 +188,110 @@ export const BoardSubCanvasNode = memo(function BoardSubCanvasNode(props: {
           />
         </div>
         {canEdit ? (
-          <>
-            <Popover>
-              <SharedTooltipTrigger
-                label={gt`Colour`}
-                render={
-                  <PopoverTrigger
-                    render={
-                      <Button
-                        {...BOARD_CONTROL_PROPS}
-                        aria-label={gt`Sub-canvas colour`}
-                        size="icon-xs"
-                        variant="ghost"
-                      />
-                    }
-                  >
-                    <PaletteIcon />
-                  </PopoverTrigger>
-                }
-              />
-              <PopoverPopup align="end" padding="compact" width="sm">
-                <div
-                  aria-label={gt`Sub-canvas colour`}
-                  className="flex flex-wrap items-center"
-                  role="group"
-                >
-                  {PROJECT_ICON_COLORS.map((option) => (
-                    <button
-                      key={option.value}
-                      aria-label={m(option.label)}
-                      aria-pressed={subCanvas.colour === option.value}
-                      className="flex size-6 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                      type="button"
-                      onClick={() =>
-                        void apply([
-                          { type: "subCanvas.update", id: subCanvas.id, colour: option.value },
-                        ])
-                      }
-                    >
-                      <span
-                        className={cn(
-                          "size-3.5 rounded-full",
-                          option.swatchClassName,
-                          subCanvas.colour === option.value &&
-                            "ring-2 ring-foreground/80 ring-offset-2 ring-offset-popover",
-                        )}
-                      />
-                    </button>
-                  ))}
-                </div>
-                <div className="mt-2">
-                  <Button
-                    disabled={subCanvas.colour === null}
-                    size="xs"
-                    variant="outline"
-                    onClick={() =>
-                      void apply([{ type: "subCanvas.update", id: subCanvas.id, colour: null }])
-                    }
-                  >
-                    <T>No colour</T>
-                  </Button>
-                </div>
-              </PopoverPopup>
-            </Popover>
+          <div className="flex shrink-0 items-center gap-1" {...BOARD_CONTROL_PROPS}>
             <SharedTooltipTrigger
-              label={gt`Remove. Its Boxes stay on the Board.`}
+              label={gt`Add a Box inside this sub-canvas`}
               render={
-                <Button
-                  {...BOARD_CONTROL_PROPS}
-                  aria-label={gt`Remove sub-canvas`}
-                  size="icon-xs"
-                  variant="ghost-destructive"
-                  onClick={() => void apply([{ type: "subCanvas.remove", id: subCanvas.id }])}
-                >
-                  <Trash2Icon />
+                <Button size="xs" variant="outline" onClick={() => props.onAddBox(subCanvas.id)}>
+                  <T>+ Box</T>
                 </Button>
               }
             />
-          </>
+            <SharedTooltipTrigger
+              label={gt`Start every Line in this sub-canvas from the beginning`}
+              render={
+                <Button size="xs" variant="outline" onClick={() => void runSubCanvas(subCanvas.id)}>
+                  <T>Run</T>
+                </Button>
+              }
+            />
+            <SharedTooltipTrigger
+              label={gt`Copy these steps and Lines to another location`}
+              render={
+                <Button
+                  size="xs"
+                  variant="outline"
+                  onClick={() => props.onUseElsewhere(subCanvas.id)}
+                >
+                  <T>Use at another location</T>
+                </Button>
+              }
+            />
+            <Menu>
+              <MenuTrigger
+                render={
+                  <Button
+                    aria-label={gt`More for this sub-canvas: colour, export, remove`}
+                    size="icon-xs"
+                    variant="ghost"
+                  />
+                }
+              >
+                <EllipsisIcon />
+              </MenuTrigger>
+              <MenuPopup align="end">
+                <MenuSub>
+                  <MenuSubTrigger>
+                    <PaletteIcon />
+                    <T>Colour</T>
+                  </MenuSubTrigger>
+                  <MenuSubPopup>
+                    <MenuRadioGroup
+                      aria-label={gt`Sub-canvas colour`}
+                      value={subCanvas.colour ?? NO_COLOUR}
+                      onValueChange={(value) => {
+                        const option = PROJECT_ICON_COLORS.find(
+                          (candidate) => candidate.value === value,
+                        );
+                        void apply([
+                          {
+                            type: "subCanvas.update",
+                            id: subCanvas.id,
+                            colour: option?.value ?? null,
+                          },
+                        ]);
+                      }}
+                    >
+                      <MenuRadioItem value={NO_COLOUR}>
+                        <T>No colour</T>
+                      </MenuRadioItem>
+                      {PROJECT_ICON_COLORS.map((option) => (
+                        <MenuRadioItem key={option.value} value={option.value}>
+                          <span
+                            aria-hidden
+                            className={cn("size-3 rounded-full", option.swatchClassName)}
+                          />
+                          {m(option.label)}
+                        </MenuRadioItem>
+                      ))}
+                    </MenuRadioGroup>
+                  </MenuSubPopup>
+                </MenuSub>
+                <MenuItem
+                  onClick={() => {
+                    const board = readShownBoard(environmentId);
+                    const file = board === null ? null : exportSubCanvas(board, subCanvas.id);
+                    if (file === null) return;
+                    downloadSubCanvasFile(
+                      `${subCanvas.name.trim() === "" ? "sub-canvas" : subCanvas.name.trim()}.sub-canvas.json`,
+                      JSON.stringify(file, null, 2),
+                    );
+                  }}
+                >
+                  <DownloadIcon />
+                  <T>Export</T>
+                </MenuItem>
+                <MenuSeparator />
+                <MenuItem
+                  variant="destructive"
+                  onClick={() => void apply([{ type: "subCanvas.remove", id: subCanvas.id }])}
+                >
+                  <Trash2Icon />
+                  <T>Remove. Its steps stay on the Board.</T>
+                </MenuItem>
+              </MenuPopup>
+            </Menu>
+          </div>
         ) : null}
       </header>
       {canEdit ? (

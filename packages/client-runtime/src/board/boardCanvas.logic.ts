@@ -1,10 +1,13 @@
 import type {
   Board,
   BoardBox,
-  BoardOperation,
+  BoardEditOperation,
+  BoardStep,
+  BoardStepId,
   BoardSubCanvas,
   BoardSubCanvasId,
 } from "@t3tools/contracts/board";
+import { boardStep, isBoardBox } from "@t3tools/shared/board";
 
 // Where things are on the Board. Positions are Board coordinates, which stay the same while the
 // owner pans and zooms; the viewport says how those coordinates map to the screen.
@@ -29,10 +32,45 @@ export interface BoardViewport {
 export const INITIAL_BOARD_VIEWPORT: BoardViewport = { x: 0, y: 0, zoom: 1 };
 
 /**
- * A Box is drawn at one size, so "inside a Sub-canvas" has one meaning for every client. Size is
- * not a Box property (ticket 02: a Box has a prompt, a skill, a location and a model).
+ * A Box is drawn at one size, the design's, so a drop "inside a Sub-canvas" has one meaning for
+ * every client. Size is not a Box property (R4: a prompt, a skill, a location and a model).
  */
-export const BOARD_BOX_SIZE = { width: 288, height: 176 } as const;
+export const BOARD_BOX_SIZE = { width: 300, height: 176 } as const;
+
+// The design's sizes for the steps that are not Boxes (docs/factory-board/poc.html, `SIZE`).
+const STEP_SIZES = {
+  check: { width: 112, height: 112 },
+  humanApproval: { width: 216, height: 100 },
+  start: { width: 200, height: 62 },
+} as const;
+
+/** The size a Box or other step is drawn at. */
+export function stepSize(step: BoardBox | BoardStep): {
+  readonly width: number;
+  readonly height: number;
+} {
+  return isBoardBox(step) ? BOARD_BOX_SIZE : STEP_SIZES[step.kind];
+}
+
+/** The size a step of a kind is drawn at, for one that is about to be added. */
+export function stepSizeOfKind(kind: BoardStep["kind"] | "box"): {
+  readonly width: number;
+  readonly height: number;
+} {
+  return kind === "box" ? BOARD_BOX_SIZE : STEP_SIZES[kind];
+}
+
+/** The rectangle of the Board a Box or other step covers. */
+export function stepArea(step: BoardBox | BoardStep): BoardArea {
+  return { x: step.x, y: step.y, ...stepSize(step) };
+}
+
+/** Every Box and other step of the Board, in the order they are drawn. */
+export function boardSteps(
+  board: Pick<Board, "boxes" | "steps">,
+): ReadonlyArray<BoardBox | BoardStep> {
+  return [...board.boxes, ...board.steps];
+}
 
 /** The size a Sub-canvas is added with. The owner resizes it from there. */
 export const NEW_SUB_CANVAS_SIZE = { width: 720, height: 440 } as const;
@@ -140,47 +178,135 @@ export function subCanvasAt(
 }
 
 /**
- * The Sub-canvas a Box is in: the one its centre is over. A Box is in a Sub-canvas because of
- * where it is, so what the owner sees and what the Board knows cannot differ.
+ * The Sub-canvas a step dropped at `area` becomes part of: the one its centre is over, as in the
+ * design. Being part of a Sub-canvas is stored with the step (owner's words, section 11), so it
+ * is decided once, at the drop, and not read from the picture afterwards.
  */
-export function subCanvasOfBox(
+export function subCanvasUnder(
   subCanvases: ReadonlyArray<BoardSubCanvas>,
-  box: Pick<BoardBox, "x" | "y">,
+  area: BoardArea,
 ): BoardSubCanvas | null {
-  return subCanvasAt(subCanvases, {
-    x: box.x + BOARD_BOX_SIZE.width / 2,
-    y: box.y + BOARD_BOX_SIZE.height / 2,
-  });
+  return subCanvasAt(subCanvases, { x: area.x + area.width / 2, y: area.y + area.height / 2 });
+}
+
+/** The top-left corner that puts the centre of something of `size` on a point. */
+export function positionCentredOn(
+  point: BoardPoint,
+  size: { readonly width: number; readonly height: number },
+): BoardPoint {
+  return { x: point.x - size.width / 2, y: point.y - size.height / 2 };
 }
 
 /** The top-left corner that puts a Box's centre on a point. */
 export function boxPositionCentredOn(point: BoardPoint): BoardPoint {
-  return { x: point.x - BOARD_BOX_SIZE.width / 2, y: point.y - BOARD_BOX_SIZE.height / 2 };
+  return positionCentredOn(point, BOARD_BOX_SIZE);
+}
+
+const placeOperation = (
+  step: BoardBox | BoardStep,
+  change: {
+    readonly x: number;
+    readonly y: number;
+    readonly subCanvasId?: BoardSubCanvasId | null;
+  },
+): BoardEditOperation =>
+  isBoardBox(step)
+    ? { type: "box.update", id: step.id, ...change }
+    : { type: "step.update", id: step.id, ...change };
+
+/**
+ * The operations that move a Box or other step by a distance. Where it is dropped decides which
+ * Sub-canvas it is part of, and that is sent only when it changed.
+ */
+export function moveStepOperations(
+  board: Pick<Board, "subCanvases" | "boxes" | "steps">,
+  id: BoardStepId,
+  dx: number,
+  dy: number,
+): ReadonlyArray<BoardEditOperation> {
+  const step = boardStep(board, id);
+  if (step === undefined || (dx === 0 && dy === 0)) return [];
+  const moved = { x: step.x + dx, y: step.y + dy };
+  const subCanvasId =
+    subCanvasUnder(board.subCanvases, { ...moved, ...stepSize(step) })?.id ?? null;
+  return [
+    placeOperation(step, subCanvasId === step.subCanvasId ? moved : { ...moved, subCanvasId }),
+  ];
+}
+
+/** The Boxes and other steps that are part of a Sub-canvas. */
+export function stepsOfSubCanvas(
+  board: Pick<Board, "boxes" | "steps">,
+  id: BoardSubCanvasId,
+): ReadonlyArray<BoardBox | BoardStep> {
+  return boardSteps(board).filter((step) => step.subCanvasId === id);
 }
 
 /**
- * The operations that move a Sub-canvas by a distance. Its Boxes go with it (R3: a Sub-canvas is a
- * group of Boxes), as the contents of an Excalidraw frame do.
+ * The operations that move a Sub-canvas by a distance. Its steps go with it (R3: a Sub-canvas is
+ * a group), as the contents of an Excalidraw frame do.
  */
 export function moveSubCanvasOperations(
-  board: Pick<Board, "subCanvases" | "boxes">,
+  board: Pick<Board, "subCanvases" | "boxes" | "steps">,
   id: BoardSubCanvasId,
   dx: number,
   dy: number,
-): ReadonlyArray<BoardOperation> {
+): ReadonlyArray<BoardEditOperation> {
   const subCanvas = board.subCanvases.find((candidate) => candidate.id === id);
   if (subCanvas === undefined || (dx === 0 && dy === 0)) return [];
   return [
     { type: "subCanvas.update", id, x: subCanvas.x + dx, y: subCanvas.y + dy },
-    ...board.boxes
-      .filter((box) => subCanvasOfBox(board.subCanvases, box)?.id === id)
-      .map((box): BoardOperation => ({
-        type: "box.update",
-        id: box.id,
-        x: box.x + dx,
-        y: box.y + dy,
-      })),
+    ...stepsOfSubCanvas(board, id).map((step) =>
+      placeOperation(step, { x: step.x + dx, y: step.y + dy }),
+    ),
   ];
+}
+
+/** The step drawn on top at a point, or null. A Line that is being drawn ends on it. */
+export function stepAt(
+  board: Pick<Board, "boxes" | "steps">,
+  point: BoardPoint,
+): BoardBox | BoardStep | null {
+  return (
+    boardSteps(board).findLast((step) => {
+      const area = stepArea(step);
+      return (
+        point.x >= area.x &&
+        point.x <= area.x + area.width &&
+        point.y >= area.y &&
+        point.y <= area.y + area.height
+      );
+    }) ?? null
+  );
+}
+
+// Screen pixels left clear around the Board when it is fitted to its page.
+const FIT_MARGIN = 48;
+
+/**
+ * The view that shows everything on the Board, as the design's Fit does: as large as fits the
+ * page, never enlarged past 100%, and centred. The first view when the Board is empty.
+ */
+export function fitViewport(
+  areas: ReadonlyArray<BoardArea>,
+  page: { readonly width: number; readonly height: number },
+): BoardViewport {
+  if (areas.length === 0) return INITIAL_BOARD_VIEWPORT;
+  const left = Math.min(...areas.map((area) => area.x));
+  const top = Math.min(...areas.map((area) => area.y));
+  const width = Math.max(...areas.map((area) => area.x + area.width)) - left;
+  const height = Math.max(...areas.map((area) => area.y + area.height)) - top;
+  const zoom = Math.min(
+    1,
+    (page.width - FIT_MARGIN * 2) / width,
+    (page.height - FIT_MARGIN * 2) / height,
+  );
+  if (!Number.isFinite(zoom) || zoom <= 0) return INITIAL_BOARD_VIEWPORT;
+  return {
+    x: (page.width - width * zoom) / 2 - left * zoom,
+    y: (page.height - height * zoom) / 2 - top * zoom,
+    zoom,
+  };
 }
 
 /**
@@ -228,8 +354,8 @@ export function cascadedPositions(point: BoardPoint, count: number): ReadonlyArr
 }
 
 /**
- * Where a Box added from the toolbar goes: `point`, or the first step down and to the right of
- * it at which no other Box already starts, so it does not hide the Box added before it.
+ * Where something added from the toolbar goes: `point`, or the first step down and to the right
+ * of it at which nothing already starts, so it does not hide what was added before it.
  */
 export function freePosition(point: BoardPoint, taken: ReadonlyArray<BoardPoint>): BoardPoint {
   let candidate = point;
@@ -245,6 +371,63 @@ export function freePosition(point: BoardPoint, taken: ReadonlyArray<BoardPoint>
   return candidate;
 }
 
+/** The view, at the same zoom, with an area of the Board in the middle of the page. */
+export function centredViewport(
+  viewport: BoardViewport,
+  area: BoardArea,
+  page: { readonly width: number; readonly height: number },
+): BoardViewport {
+  return {
+    ...viewport,
+    x: page.width / 2 - (area.x + area.width / 2) * viewport.zoom,
+    y: page.height / 2 - (area.y + area.height / 2) * viewport.zoom,
+  };
+}
+
+// The design's `freeIn`: how far a step stays from a Sub-canvas's edges and from its name, how
+// far apart the places it tries are, and how much room it keeps from the steps already there.
+const SUB_CANVAS_INSET = 20;
+const SUB_CANVAS_HEADER = 58;
+const PLACE_STEP = 24;
+const PLACE_GAP = 14;
+
+/**
+ * Where a step added to a Sub-canvas goes, as in the design: the first place inside it that is
+ * clear of the steps already there. When there is none, the Sub-canvas grows downwards to make
+ * one; `height` is the height it then has, and its own height otherwise.
+ */
+export function freePlaceInSubCanvas(
+  subCanvas: BoardSubCanvas,
+  size: { readonly width: number; readonly height: number },
+  taken: ReadonlyArray<BoardArea>,
+): BoardPoint & { readonly height: number } {
+  const clear = (x: number, y: number) =>
+    !taken.some((other) =>
+      overlaps(
+        {
+          x: x - PLACE_GAP,
+          y: y - PLACE_GAP,
+          width: size.width + PLACE_GAP * 2,
+          height: size.height + PLACE_GAP * 2,
+        },
+        other,
+      ),
+    );
+  const right = subCanvas.x + subCanvas.width - size.width - SUB_CANVAS_INSET;
+  const bottom = subCanvas.y + subCanvas.height - size.height - PLACE_GAP;
+  for (let y = subCanvas.y + SUB_CANVAS_HEADER; y <= bottom; y += PLACE_STEP) {
+    for (let x = subCanvas.x + SUB_CANVAS_INSET; x <= right; x += PLACE_STEP) {
+      if (clear(x, y)) return { x, y, height: subCanvas.height };
+    }
+  }
+  const height = subCanvas.height + size.height + SUB_CANVAS_INSET + PLACE_GAP;
+  return {
+    x: subCanvas.x + SUB_CANVAS_INSET,
+    y: subCanvas.y + height - size.height - PLACE_GAP,
+    height,
+  };
+}
+
 /** A rectangle of the Board, in Board coordinates. */
 export interface BoardArea extends BoardPoint {
   readonly width: number;
@@ -256,8 +439,8 @@ function overlaps(a: BoardArea, b: BoardArea): boolean {
 }
 
 /**
- * Where a new Sub-canvas goes: at `area`, or to the right of whatever is in its way. A Box belongs
- * to the Sub-canvas it lies in (R3), so a new Sub-canvas laid over Boxes would take them.
+ * Where a new Sub-canvas goes: at `area`, or to the right of whatever is in its way, so it is
+ * not drawn over steps that are not part of it.
  */
 export function freeArea(area: BoardArea, taken: ReadonlyArray<BoardArea>): BoardPoint {
   let x = area.x;

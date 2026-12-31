@@ -1,14 +1,16 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type BoardBox,
   BoardBoxId,
+  BoardLineId,
   type BoardStreamItem,
   type BoardSubCanvas,
   BoardSubCanvasId,
 } from "@t3tools/contracts/board";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { EMPTY_BOARD } from "@t3tools/shared/board";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -25,25 +27,43 @@ const location = ProjectId.make("project-1");
 const model = { instanceId: ProviderInstanceId.make("claude"), model: "haiku" };
 const existingChat = ThreadId.make("thread-existing");
 
+// What the one chat is doing when a Line is drawn from its Box.
+interface ChatNow {
+  readonly working: boolean;
+  readonly latest: BoardChatReader.BoardChatOutput | null;
+}
+
 // Stands in for the orchestrator: one chat exists, every other id is unknown.
-const layerChats = Layer.succeed(
-  BoardChatReader.BoardChatReader,
-  BoardChatReader.BoardChatReader.of({
-    read: (threadId) =>
-      Effect.succeed(
-        threadId === existingChat
-          ? { prompt: "analyse the code\nand create understanding.md", location, model }
-          : null,
-      ),
-  }),
-);
+const layerChats = (chat: ChatNow) =>
+  Layer.succeed(
+    BoardChatReader.BoardChatReader,
+    BoardChatReader.BoardChatReader.of({
+      read: (threadId) =>
+        Effect.succeed(
+          threadId === existingChat
+            ? {
+                prompt: "analyse the code\nand create understanding.md",
+                location,
+                model,
+                working: chat.working,
+              }
+            : null,
+        ),
+      outputOf: () => Effect.succeed(null),
+      latestOutput: () => Effect.succeed(chat.latest),
+      outputsAfter: () => Effect.succeed([]),
+      ordinalOf: () => Effect.succeed(null),
+    }),
+  );
 
 // Each test gets its own state directory. The Board service is provided inside the test, so a test
 // can build it twice over the same directory, which is what a server restart does.
-const layerState = Layer.merge(
-  ServerConfig.layerTest(process.cwd(), { prefix: "t3-board-test-" }),
-  layerChats,
-).pipe(Layer.provideMerge(NodeServices.layer));
+const layerStateWith = (chat: ChatNow) =>
+  Layer.merge(
+    ServerConfig.layerTest(process.cwd(), { prefix: "t3-board-test-" }),
+    layerChats(chat),
+  ).pipe(Layer.provideMerge(NodeServices.layer));
+const layerState = layerStateWith({ working: false, latest: null });
 
 const withBoard = <A, E>(effect: Effect.Effect<A, E, BoardService.BoardService>) =>
   effect.pipe(Effect.provide(BoardService.layer));
@@ -75,6 +95,7 @@ const box: BoardBox = {
   location,
   model,
   threadId: null,
+  subCanvasId: null,
 };
 
 const claimStart = (threadId: ThreadId) =>
@@ -103,7 +124,12 @@ describe("BoardService", () => {
 
       const restarted = yield* withBoard(snapshot);
 
-      assert.deepStrictEqual(restarted, { revision: 1, subCanvases: [subCanvas], boxes: [box] });
+      assert.deepStrictEqual(restarted, {
+        ...EMPTY_BOARD,
+        revision: 1,
+        subCanvases: [subCanvas],
+        boxes: [box],
+      });
     }).pipe(Effect.provide(layerState)),
   );
 
@@ -129,7 +155,7 @@ describe("BoardService", () => {
 
         const items: ReadonlyArray<BoardStreamItem> = yield* Fiber.join(received);
         assert.deepStrictEqual(items, [
-          { type: "snapshot", board: { revision: 0, subCanvases: [], boxes: [] } },
+          { type: "snapshot", board: EMPTY_BOARD },
           { type: "operations", operations: [{ type: "subCanvas.add", subCanvas }], revision: 1 },
           { type: "operations", operations: [{ type: "box.add", box }], revision: 2 },
         ]);
@@ -200,6 +226,7 @@ describe("BoardService", () => {
           location,
           model,
           threadId: existingChat,
+          subCanvasId: null,
         };
         assert.deepStrictEqual(added.boxes, [expected]);
         assert.deepStrictEqual((yield* snapshot).boxes, [expected]);
@@ -229,6 +256,80 @@ describe("BoardService", () => {
         );
       }),
     ).pipe(Effect.provide(layerState)),
+  );
+
+  // A Box whose chat finished a turn, a Box to draw to, and the Line between them.
+  const finished = { ...box, id: BoardBoxId.make("finished"), threadId: existingChat };
+  const firstTurn = { runId: RunId.make("run-1"), ordinal: 1, text: "CVE-2026-1 in lodash" };
+  const drawLine = {
+    type: "line.add",
+    line: { id: BoardLineId.make("l1"), from: finished.id, to: box.id },
+  } as const;
+  const withFinishedBox = Effect.gen(function* () {
+    const board = yield* BoardService.BoardService;
+    yield* board.apply([
+      { type: "box.add", box: finished },
+      { type: "box.add", box },
+      { type: "box.setOutput", id: finished.id, runId: firstTurn.runId, text: firstTurn.text },
+    ]);
+    return board;
+  });
+
+  it.effect("R8, R10: a Line drawn from a Box that already finished carries its OUTPUT", () =>
+    withBoard(
+      Effect.gen(function* () {
+        const board = yield* withFinishedBox;
+
+        yield* board.apply([drawLine]);
+
+        assert.deepStrictEqual(
+          (yield* board.read).deliveries.map((delivery) => [delivery.to, delivery.text]),
+          [[box.id, firstTurn.text]],
+        );
+      }),
+    ).pipe(Effect.provide(layerStateWith({ working: false, latest: firstTurn }))),
+  );
+
+  it.effect(
+    "R10: a Line drawn from a Box whose chat is working carries nothing, and the turn's OUTPUT goes along it",
+    () =>
+      withBoard(
+        Effect.gen(function* () {
+          const board = yield* withFinishedBox;
+
+          yield* board.apply([drawLine]);
+          assert.deepStrictEqual((yield* board.read).deliveries, []);
+
+          yield* board.apply([
+            { type: "box.setOutput", id: finished.id, runId: RunId.make("run-2"), text: "fixed" },
+          ]);
+          assert.deepStrictEqual(
+            (yield* board.read).deliveries.map((delivery) => delivery.text),
+            ["fixed"],
+          );
+        }),
+      ).pipe(Effect.provide(layerStateWith({ working: true, latest: null }))),
+  );
+
+  it.effect(
+    "R10: a Line drawn before the Box holds its latest OUTPUT does not carry the older one",
+    () =>
+      withBoard(
+        Effect.gen(function* () {
+          const board = yield* withFinishedBox;
+
+          yield* board.apply([drawLine]);
+
+          assert.deepStrictEqual((yield* board.read).deliveries, []);
+        }),
+      ).pipe(
+        Effect.provide(
+          layerStateWith({
+            working: false,
+            latest: { runId: RunId.make("run-2"), ordinal: 2, text: "fixed" },
+          }),
+        ),
+      ),
   );
 
   it.effect("R2: a Board file that cannot be decoded is reported and left as it is", () =>

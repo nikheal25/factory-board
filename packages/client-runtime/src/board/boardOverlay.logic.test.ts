@@ -4,7 +4,7 @@ import {
   BoardBoxId,
   type BoardOperation,
 } from "@t3tools/contracts/board";
-import { applyBoardOperations } from "@t3tools/shared/board";
+import { applyBoardOperations, EMPTY_BOARD } from "@t3tools/shared/board";
 import { describe, expect, it } from "vite-plus/test";
 
 import { shownBoard, unconfirmedBatches } from "./boardOverlay.logic.ts";
@@ -19,6 +19,7 @@ const box = (id: string, x: number): BoardBox => ({
   location: null,
   model: null,
   threadId: null,
+  subCanvasId: null,
 });
 
 const move = (id: string, x: number): BoardOperation => ({
@@ -27,7 +28,11 @@ const move = (id: string, x: number): BoardOperation => ({
   x,
 });
 
-const server: Board = { revision: 3, subCanvases: [], boxes: [box("build", 0), box("test", 100)] };
+const server: Board = {
+  ...EMPTY_BOARD,
+  revision: 3,
+  boxes: [box("build", 0), box("test", 100)],
+};
 
 describe("the Board a client shows", () => {
   it("R8: a move shows at once, before the server has answered", () => {
@@ -67,10 +72,7 @@ describe("the Board a client shows", () => {
 
 describe("the Board stream", () => {
   it("R8: a snapshot replaces the Board and operations change it", () => {
-    const snapshot = reduceBoardStream(
-      { revision: 0, subCanvases: [], boxes: [] },
-      { type: "snapshot", board: server },
-    );
+    const snapshot = reduceBoardStream(EMPTY_BOARD, { type: "snapshot", board: server });
     const changed = reduceBoardStream(snapshot, {
       type: "operations",
       operations: [move("test", 5)],

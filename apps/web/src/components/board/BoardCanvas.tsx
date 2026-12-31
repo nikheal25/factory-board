@@ -1,43 +1,81 @@
 import {
   arrowKeyStep,
   BOARD_ZOOM_STEP,
+  type BoardArea,
   type BoardPoint,
-  BOARD_BOX_SIZE,
+  boardSteps,
   boxPositionCentredOn,
+  centredViewport,
+  fitViewport,
   freeArea,
+  freePlaceInSubCanvas,
   freePosition,
   INITIAL_BOARD_VIEWPORT,
   NEW_SUB_CANVAS_SIZE,
   panToShow,
   panViewport,
+  positionCentredOn,
   screenToBoard,
+  stepArea,
+  stepSizeOfKind,
+  subCanvasAt,
   wheelViewport,
   zoomViewport,
 } from "@t3tools/client-runtime/board/canvas";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { type Board, type BoardBoxId, BoardSubCanvasId } from "@t3tools/contracts/board";
-import { T, useGT } from "gt-react";
+import { linesBack, stepDeliveries } from "@t3tools/client-runtime/board/lines";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  FrameIcon,
-  MessageSquarePlusIcon,
-  MinusIcon,
-  PlusIcon,
-  SquarePlusIcon,
-} from "lucide-react";
+  type Board,
+  type BoardBox,
+  type BoardBoxId,
+  type BoardEditOperation,
+  type BoardStep,
+  BoardStepId,
+  type BoardSubCanvasFile,
+  BoardSubCanvasId,
+} from "@t3tools/contracts/board";
+import {
+  exportSubCanvas,
+  importSubCanvasOperations,
+  readSubCanvasFile,
+} from "@t3tools/shared/board";
+import { T, useGT } from "gt-react";
+import { FrameIcon, MinusIcon, PlusIcon, UploadIcon } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { randomUUID } from "../../lib/utils";
 import { threadContextDropTargetProps, useThreadContextDrop } from "../chat/threadContextDrag";
 import { Button } from "../ui/button";
+import { Menu, MenuItem, MenuItemDetail, MenuItemLabel, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
 import { BoardAddChatDialog } from "./BoardAddChatDialog";
 import { BoardBoxDialog, type BoardBoxDialogRequest } from "./BoardBoxDialog";
 import { BoardBoxNode } from "./BoardBoxNode";
+import { BoardLineBeingDrawn, BoardLineNode } from "./BoardLines";
+import { BoardLocationDialog } from "./BoardLocationDialog";
+import { BoardStepDialog, type BoardStepDialogRequest } from "./BoardStepDialog";
+import { BoardCheckNode, BoardHumanApprovalNode, BoardStartNode } from "./BoardStepNode";
 import { selectBoardViewport, useBoardStore } from "./boardStore";
 import { BoardSubCanvasNode } from "./BoardSubCanvasNode";
 import { readShownBoard, useApplyBoard } from "./useBoard";
 import { useAddChatsToBoard } from "./useBoardChats";
+
+// Board units between a Sub-canvas and the copy "Use at another location" puts below it.
+const COPY_GAP = 70;
+
+/** Where something that is being added goes, and the Sub-canvas it becomes part of. */
+interface NewStepPlace {
+  readonly at: BoardPoint;
+  readonly subCanvasId: BoardSubCanvasId | null;
+  /** Operations to send ahead of the new step: a Sub-canvas growing to hold it. */
+  readonly before: ReadonlyArray<BoardEditOperation>;
+}
+
+/** What the location dialog was opened for (R14). */
+type LocationRequest =
+  | { readonly kind: "use"; readonly subCanvasId: BoardSubCanvasId }
+  | { readonly kind: "import"; readonly file: BoardSubCanvasFile };
 
 // The dot grid repeats at this many Board units at 100% zoom.
 const GRID_UNITS = 24;
@@ -83,6 +121,7 @@ function BoardGrid({ environmentId }: { readonly environmentId: EnvironmentId })
 function BoardZoomControls(props: {
   readonly environmentId: EnvironmentId;
   readonly onZoom: (factor: number | null) => void;
+  readonly onFit: () => void;
 }) {
   const gt = useGT();
   const zoom = useBoardStore((state) => selectBoardViewport(props.environmentId)(state).zoom);
@@ -128,14 +167,23 @@ function BoardZoomControls(props: {
           </Button>
         }
       />
+      <SharedTooltipTrigger
+        label={gt`Show everything on the Board`}
+        render={
+          <Button size="sm" variant="ghost" onClick={props.onFit}>
+            <T>Fit</T>
+          </Button>
+        }
+      />
     </div>
   );
 }
 
 /**
  * The Board's canvas (R2): a surface that pans and zooms like an Excalidraw canvas, and a drop
- * target for chats dragged from the left-hand list (R15, chat/threadContextDrag.ts). Pass the
- * Board from `useShownBoard`: each Sub-canvas and Box redraws only when its own entry changes.
+ * target for chats dragged from the left-hand list (R15, chat/threadContextDrag.ts). It draws
+ * the Sub-canvases, the Lines and every step, and holds the tools that add to the Board. Pass
+ * the Board from `useShownBoard`: each thing redraws only when its own entry changes.
  */
 export function BoardCanvas(props: {
   readonly environmentId: EnvironmentId;
@@ -146,19 +194,28 @@ export function BoardCanvas(props: {
   const gt = useGT();
   const surfaceRef = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const focusByKeyboard = useRef(false);
   const lastPointer = useRef<{ readonly x: number; readonly y: number } | null>(null);
   const pan = useRef<{ readonly pointerId: number; x: number; y: number } | null>(null);
   const [boxDialog, setBoxDialog] = useState<BoardBoxDialogRequest | null>(null);
-  const [addingChat, setAddingChat] = useState(false);
+  const [stepDialog, setStepDialog] = useState<BoardStepDialogRequest | null>(null);
+  const [addingChat, setAddingChat] = useState<NewStepPlace | null>(null);
+  const [locationRequest, setLocationRequest] = useState<LocationRequest | null>(null);
   const setViewport = useBoardStore((state) => state.setViewport);
+  const selectLine = useBoardStore((state) => state.selectLine);
   const apply = useApplyBoard(environmentId);
   const addChats = useAddChatsToBoard(environmentId);
 
+  /** The surface's size on the screen. */
+  const surfaceSize = () => {
+    const rect = surfaceRef.current?.getBoundingClientRect();
+    return { width: rect?.width ?? 0, height: rect?.height ?? 0 };
+  };
   /** The surface's middle as a screen point of the surface. */
   const surfaceCentre = (): BoardPoint => {
-    const rect = surfaceRef.current?.getBoundingClientRect();
-    return rect === undefined ? { x: 0, y: 0 } : { x: rect.width / 2, y: rect.height / 2 };
+    const size = surfaceSize();
+    return { x: size.width / 2, y: size.height / 2 };
   };
   /** The Board point in the middle of what the owner is looking at; new things are added there. */
   const viewCentre = (): BoardPoint =>
@@ -169,6 +226,16 @@ export function BoardCanvas(props: {
         ? INITIAL_BOARD_VIEWPORT
         : zoomViewport(viewport, surfaceCentre(), viewport.zoom * factor),
     );
+  /** Every area that is drawn on the Board. */
+  const drawnAreas = (shown: Board): ReadonlyArray<BoardArea> => [
+    ...shown.subCanvases,
+    ...boardSteps(shown).map(stepArea),
+  ];
+  const fit = () => {
+    const shown = readShownBoard(environmentId);
+    if (shown !== null)
+      setViewport(environmentId, () => fitViewport(drawnAreas(shown), surfaceSize()));
+  };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- React's wheel listener is passive, and the Board must stop the browser from zooming or scrolling the page under it
   useEffect(() => {
@@ -249,6 +316,7 @@ export function BoardCanvas(props: {
     void addChats(
       here.map((ref) => ref.threadId),
       boxPositionCentredOn(at),
+      subCanvasAt(readShownBoard(environmentId)?.subCanvases ?? [], at)?.id ?? null,
     );
   });
 
@@ -256,21 +324,67 @@ export function BoardCanvas(props: {
     const box = readShownBoard(environmentId)?.boxes.find((candidate) => candidate.id === id);
     if (box !== undefined) setBoxDialog({ mode: "edit", box });
   };
-  /** Where a Box added from the toolbar goes: the middle of the view, clear of the Box before it. */
-  const newBoxPosition = (): BoardPoint =>
-    freePosition(boxPositionCentredOn(viewCentre()), readShownBoard(environmentId)?.boxes ?? []);
+  const editStep = (id: BoardStepId) => {
+    const step = readShownBoard(environmentId)?.steps.find((candidate) => candidate.id === id);
+    if (step !== undefined && step.kind !== "start") setStepDialog({ mode: "edit", step });
+  };
+  /**
+   * Where a step added from the tools goes, as in the design: inside the given Sub-canvas, or
+   * the one in the middle of the view, at its first free place; otherwise the middle of the view.
+   */
+  const newStepPlace = (
+    kind: BoardStep["kind"] | "box",
+    inSubCanvas: BoardSubCanvasId | null,
+  ): NewStepPlace => {
+    const shown = readShownBoard(environmentId);
+    const size = stepSizeOfKind(kind);
+    const centre = viewCentre();
+    const steps = shown === null ? [] : boardSteps(shown);
+    const subCanvas =
+      shown === null
+        ? null
+        : inSubCanvas === null
+          ? subCanvasAt(shown.subCanvases, centre)
+          : (shown.subCanvases.find((candidate) => candidate.id === inSubCanvas) ?? null);
+    if (subCanvas === null) {
+      return {
+        at: freePosition(positionCentredOn(centre, size), steps),
+        subCanvasId: null,
+        before: [],
+      };
+    }
+    const place = freePlaceInSubCanvas(subCanvas, size, steps.map(stepArea));
+    return {
+      at: { x: place.x, y: place.y },
+      subCanvasId: subCanvas.id,
+      before:
+        place.height === subCanvas.height
+          ? []
+          : [{ type: "subCanvas.update", id: subCanvas.id, height: place.height }],
+    };
+  };
+  const addBoxTo = (subCanvasId: BoardSubCanvasId) =>
+    setBoxDialog({ mode: "add", ...newStepPlace("box", subCanvasId) });
+  const addStart = () => {
+    const place = newStepPlace("start", null);
+    void apply([
+      ...place.before,
+      {
+        type: "step.add",
+        step: {
+          kind: "start",
+          id: BoardStepId.make(randomUUID()),
+          ...place.at,
+          subCanvasId: place.subCanvasId,
+        },
+      },
+    ]);
+  };
   const addSubCanvas = () => {
     const centre = viewCentre();
-    const wanted = {
-      x: centre.x - NEW_SUB_CANVAS_SIZE.width / 2,
-      y: centre.y - NEW_SUB_CANVAS_SIZE.height / 2,
-      ...NEW_SUB_CANVAS_SIZE,
-    };
+    const wanted = { ...positionCentredOn(centre, NEW_SUB_CANVAS_SIZE), ...NEW_SUB_CANVAS_SIZE };
     const shown = readShownBoard(environmentId);
-    const position = freeArea(wanted, [
-      ...(shown?.subCanvases ?? []),
-      ...(shown?.boxes ?? []).map((box) => ({ x: box.x, y: box.y, ...BOARD_BOX_SIZE })),
-    ]);
+    const position = freeArea(wanted, shown === null ? [] : drawnAreas(shown));
     // The view follows the new Sub-canvas when it had to go beside what was in the middle.
     setViewport(environmentId, (viewport) =>
       panViewport(viewport, (wanted.x - position.x) * viewport.zoom, 0),
@@ -288,6 +402,69 @@ export function BoardCanvas(props: {
       },
     ]);
   };
+  /** R14: puts a Sub-canvas file on the Board at a place, for a location, and shows it. */
+  const placeSubCanvasFile = (
+    file: BoardSubCanvasFile,
+    wanted: BoardPoint,
+    location: ProjectId,
+  ) => {
+    const shown = readShownBoard(environmentId);
+    const area = { ...wanted, width: file.width, height: file.height };
+    const at = freeArea(area, shown === null ? [] : drawnAreas(shown));
+    setViewport(environmentId, (viewport) =>
+      centredViewport(viewport, { ...area, ...at }, surfaceSize()),
+    );
+    void apply(
+      importSubCanvasOperations(file, {
+        subCanvasId: BoardSubCanvasId.make(randomUUID()),
+        at,
+        location,
+        newId: randomUUID,
+      }),
+    );
+  };
+  const placeAtLocation = (location: ProjectId) => {
+    const shown = readShownBoard(environmentId);
+    if (locationRequest === null || shown === null) return;
+    if (locationRequest.kind === "import") {
+      const { file } = locationRequest;
+      placeSubCanvasFile(file, positionCentredOn(viewCentre(), file), location);
+      return;
+    }
+    // R14: used at another location, a Sub-canvas is a copy of itself, as the design makes it:
+    // what an export of it holds, put below it with that location.
+    const source = shown.subCanvases.find(
+      (candidate) => candidate.id === locationRequest.subCanvasId,
+    );
+    const file = exportSubCanvas(shown, locationRequest.subCanvasId);
+    if (source === undefined || file === null) return;
+    placeSubCanvasFile(file, { x: source.x, y: source.y + source.height + COPY_GAP }, location);
+  };
+  const askLocationToUseAt = (subCanvasId: BoardSubCanvasId) =>
+    setLocationRequest({ kind: "use", subCanvasId });
+  const importFile = async (file: File) => {
+    const read = readSubCanvasFile(await file.text());
+    if ("file" in read) {
+      setLocationRequest({ kind: "import", file: read.file });
+      return;
+    }
+    // R14: a file that cannot be read is refused, and the Board is left as it was.
+    toastManager.add({
+      type: "error",
+      title: gt`The sub-canvas was not imported`,
+      description:
+        read.problem === "notJson"
+          ? gt`The file is not JSON, so it is not an exported sub-canvas.`
+          : read.problem === "notASubCanvas"
+            ? gt`The file is JSON, but it is not an exported sub-canvas or part of it is missing.`
+            : gt`The file is damaged: the Board does not take one of its Lines, or two things in it share an id.`,
+    });
+  };
+
+  const stepsById = new Map<BoardStepId, BoardBox | BoardStep>(
+    boardSteps(board).map((step) => [step.id, step]),
+  );
+  const back = linesBack(board);
 
   return (
     <div className="relative flex min-h-0 flex-1">
@@ -299,26 +476,107 @@ export function BoardCanvas(props: {
       >
         {canEdit ? (
           <>
+            <input
+              ref={fileInputRef}
+              accept=".json,application/json"
+              aria-label={gt`Sub-canvas file to import`}
+              className="sr-only"
+              tabIndex={-1}
+              type="file"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                // The same file can be chosen again: importing it twice makes two Sub-canvases.
+                event.target.value = "";
+                if (file !== undefined) void importFile(file);
+              }}
+            />
+            <SharedTooltipTrigger
+              label={gt`Bring in an exported sub-canvas`}
+              render={
+                <Button size="sm" variant="ghost" onClick={() => fileInputRef.current?.click()}>
+                  <UploadIcon />
+                  <T>Import</T>
+                </Button>
+              }
+            />
             <Button size="sm" variant="ghost" onClick={addSubCanvas}>
               <FrameIcon />
               <T>Sub-canvas</T>
             </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => setBoxDialog({ mode: "add", at: newBoxPosition() })}
-            >
-              <SquarePlusIcon />
-              <T>Box</T>
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => setAddingChat(true)}>
-              <MessageSquarePlusIcon />
-              <T>Chat</T>
-            </Button>
+            <Menu>
+              <MenuTrigger render={<Button size="sm" variant="ghost" />}>
+                <PlusIcon />
+                <T>Add</T>
+              </MenuTrigger>
+              <MenuPopup align="start">
+                <MenuItem
+                  onClick={() => setBoxDialog({ mode: "add", ...newStepPlace("box", null) })}
+                >
+                  <MenuItemLabel>
+                    <T>Box</T>
+                  </MenuItemLabel>
+                  <MenuItemDetail>
+                    <T>A new chat you set up and start here</T>
+                  </MenuItemDetail>
+                </MenuItem>
+                <MenuItem onClick={addStart}>
+                  <MenuItemLabel>
+                    <T>Start</T>
+                  </MenuItemLabel>
+                  <MenuItemDetail>
+                    <T>Starts the steps after it by hand</T>
+                  </MenuItemDetail>
+                </MenuItem>
+                <MenuItem
+                  onClick={() =>
+                    setStepDialog({ mode: "add", kind: "check", ...newStepPlace("check", null) })
+                  }
+                >
+                  <MenuItemLabel>
+                    <T>Check</T>
+                  </MenuItemLabel>
+                  <MenuItemDetail>
+                    <T>An LLM call answers yes or no</T>
+                  </MenuItemDetail>
+                </MenuItem>
+                <MenuItem
+                  onClick={() =>
+                    setStepDialog({
+                      mode: "add",
+                      kind: "humanApproval",
+                      ...newStepPlace("humanApproval", null),
+                    })
+                  }
+                >
+                  <MenuItemLabel>
+                    <T>Human approval</T>
+                  </MenuItemLabel>
+                  <MenuItemDetail>
+                    <T>Waits until you approve</T>
+                  </MenuItemDetail>
+                </MenuItem>
+                <MenuItem onClick={() => setAddingChat(newStepPlace("box", null))}>
+                  <MenuItemLabel>
+                    <T>Chat</T>
+                  </MenuItemLabel>
+                  <MenuItemDetail>
+                    <T>A chat you already have, as a Box</T>
+                  </MenuItemDetail>
+                </MenuItem>
+                <MenuItem onClick={() => fileInputRef.current?.click()}>
+                  <MenuItemLabel>
+                    <T>Import sub-canvas</T>
+                  </MenuItemLabel>
+                  <MenuItemDetail>
+                    <T>Bring in an exported sub-canvas</T>
+                  </MenuItemDetail>
+                </MenuItem>
+              </MenuPopup>
+            </Menu>
             <span aria-hidden className="mx-1 h-5 w-px bg-border" />
           </>
         ) : null}
-        <BoardZoomControls environmentId={environmentId} onZoom={zoomBy} />
+        <BoardZoomControls environmentId={environmentId} onFit={fit} onZoom={zoomBy} />
       </div>
       <div
         ref={surfaceRef}
@@ -372,6 +630,8 @@ export function BoardCanvas(props: {
           }
           // The main button pans from empty Board; the middle button pans from anywhere.
           const onItem = event.target.closest("[data-board-item]") !== null;
+          // A press on empty Board lets go of the Line that was selected.
+          if (!onItem) selectLine(null);
           if (event.button !== 1 && (event.button !== 0 || onItem)) return;
           pan.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
           event.currentTarget.setPointerCapture(event.pointerId);
@@ -397,8 +657,25 @@ export function BoardCanvas(props: {
               canEdit={canEdit}
               environmentId={environmentId}
               subCanvas={subCanvas}
+              onAddBox={addBoxTo}
+              onUseElsewhere={askLocationToUseAt}
             />
           ))}
+          {board.lines.map((line) => {
+            const from = stepsById.get(line.from);
+            const to = stepsById.get(line.to);
+            return from === undefined || to === undefined ? null : (
+              <BoardLineNode
+                key={line.id}
+                back={back.has(line.id)}
+                canEdit={canEdit}
+                environmentId={environmentId}
+                from={from}
+                line={line}
+                to={to}
+              />
+            );
+          })}
           {board.boxes.map((box) => (
             <BoardBoxNode
               key={box.id}
@@ -406,10 +683,27 @@ export function BoardCanvas(props: {
               canEdit={canEdit}
               environmentId={environmentId}
               onEdit={editBox}
+              {...stepDeliveries(board.deliveries, box.id)}
             />
           ))}
+          {board.steps.map((step) => {
+            const shared = {
+              canEdit,
+              environmentId,
+              onEdit: editStep,
+              ...stepDeliveries(board.deliveries, step.id),
+            };
+            return step.kind === "check" ? (
+              <BoardCheckNode key={step.id} step={step} {...shared} />
+            ) : step.kind === "humanApproval" ? (
+              <BoardHumanApprovalNode key={step.id} step={step} {...shared} />
+            ) : (
+              <BoardStartNode key={step.id} step={step} {...shared} />
+            );
+          })}
+          <BoardLineBeingDrawn />
         </BoardLayer>
-        {board.subCanvases.length === 0 && board.boxes.length === 0 ? (
+        {board.subCanvases.length === 0 && stepsById.size === 0 ? (
           <p className="pointer-events-none absolute inset-0 flex items-center justify-center px-6 text-center text-sm text-muted-foreground">
             <T>The Board is empty. Add a sub-canvas or a Box, or drag a chat here from the list.</T>
           </p>
@@ -422,16 +716,42 @@ export function BoardCanvas(props: {
           onClose={() => setBoxDialog(null)}
         />
       )}
-      {addingChat ? (
+      {stepDialog === null ? null : (
+        <BoardStepDialog
+          environmentId={environmentId}
+          request={stepDialog}
+          onClose={() => setStepDialog(null)}
+        />
+      )}
+      {addingChat === null ? null : (
         <BoardAddChatDialog
           environmentId={environmentId}
           onBoard={
             new Set(board.boxes.flatMap((box) => box.threadId ?? box.startingThreadId ?? []))
           }
-          onChoose={(threadId: ThreadId) => void addChats([threadId], newBoxPosition())}
-          onClose={() => setAddingChat(false)}
+          onChoose={(threadId: ThreadId) => {
+            void apply(addingChat.before);
+            void addChats([threadId], addingChat.at, addingChat.subCanvasId);
+          }}
+          onClose={() => setAddingChat(null)}
         />
-      ) : null}
+      )}
+      {locationRequest === null ? null : (
+        <BoardLocationDialog
+          confirmLabel={locationRequest.kind === "use" ? gt`Use here` : gt`Import`}
+          description={
+            locationRequest.kind === "use"
+              ? gt`A copy of this sub-canvas is added below it, with every Box set to this location. Nothing in the copy has run.`
+              : gt`The sub-canvas is added to the Board with every Box set to this location.`
+          }
+          environmentId={environmentId}
+          title={
+            locationRequest.kind === "use" ? gt`Use at another location` : gt`Import sub-canvas`
+          }
+          onChoose={placeAtLocation}
+          onClose={() => setLocationRequest(null)}
+        />
+      )}
     </div>
   );
 }

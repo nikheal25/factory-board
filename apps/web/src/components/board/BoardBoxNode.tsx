@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { boxCanStart, boxChatUsage, boxFinishedRunMs } from "@t3tools/client-runtime/board/box";
-import { arrowKeyStep, BOARD_BOX_SIZE } from "@t3tools/client-runtime/board/canvas";
+import { BOARD_BOX_SIZE } from "@t3tools/client-runtime/board/canvas";
+import { stepName } from "@t3tools/client-runtime/board/lines";
 import { secondTick, toServerClock } from "@t3tools/client-runtime/clock";
 import {
   scopedThreadKey,
@@ -13,13 +14,13 @@ import {
   workingDurationShownMs,
 } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import type { BoardBox, BoardBoxId } from "@t3tools/contracts/board";
+import type { BoardBox, BoardBoxId, BoardDelivery } from "@t3tools/contracts/board";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { formatCount, formatUsd } from "@t3tools/shared/usageFormat";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
-import { GripVerticalIcon, PencilIcon, PlayIcon, Trash2Icon } from "lucide-react";
+import { PencilIcon, PlayIcon, RotateCwIcon, Trash2Icon } from "lucide-react";
 import { memo, type ReactNode, useSyncExternalStore } from "react";
 
 import { useFormattingLocale } from "../../i18n/I18nProvider";
@@ -37,12 +38,14 @@ import type { ThreadShell } from "../../types";
 import { useUiStateStore } from "../../uiStateStore";
 import { getTriggerDisplayModelName } from "../chat/providerIconUtils";
 import { resolveThreadLastVisitedAt, resolveThreadStatusPill } from "../Sidebar.logic";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { boxMoveGesture, useBoardStore } from "./boardStore";
-import { readShownBoard, useApplyBoard } from "./useBoard";
+import { BoardStepHandle } from "./BoardStepHandle";
+import { stepMoveGesture, useBoardStore } from "./boardStore";
 import { useRemoveBox, useStartBox } from "./useBoardChats";
-import { BOARD_CONTROL_PROPS, useBoardPointerDrag } from "./useBoardPointerDrag";
+import { BOARD_CONTROL_PROPS } from "./useBoardPointerDrag";
+import { useRunBoard, useStepMove } from "./useBoardSteps";
 
 /**
  * R13: the chat's status in T3 Code's own words, from the same rule the left-hand list uses
@@ -64,17 +67,19 @@ function BoxChatStatus({ shell }: { readonly shell: ThreadShell }) {
   });
   if (status === null) return null;
   return (
-    <span className={cn("inline-flex min-w-0 items-center gap-1.5 text-xs", status.colorClass)}>
-      <span
-        aria-hidden
-        className={cn(
-          "size-1.5 shrink-0 rounded-full",
-          status.dotClass,
-          status.pulse && "motion-safe:animate-status-pulse",
-        )}
-      />
-      <span className="truncate">{m(status.label)}</span>
-    </span>
+    <Badge variant="secondary">
+      <span className={cn("inline-flex min-w-0 items-center gap-1.5", status.colorClass)}>
+        <span
+          aria-hidden
+          className={cn(
+            "size-1.5 shrink-0 rounded-full",
+            status.dotClass,
+            status.pulse && "motion-safe:animate-status-pulse",
+          )}
+        />
+        <span className="truncate">{m(status.label)}</span>
+      </span>
+    </Badge>
   );
 }
 
@@ -97,21 +102,45 @@ function BoxWorkingDuration(props: {
 
 function BoxNumber({ label, children }: { readonly label: string; readonly children: ReactNode }) {
   return (
-    <div className="flex items-baseline justify-between gap-2">
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="truncate font-medium tabular-nums">{children}</dd>
+    <div className="flex min-h-0 flex-1 flex-col justify-center border-border/60 not-first:border-t">
+      <dt className="text-3xs leading-tight text-muted-foreground">{label}</dt>
+      <dd className="truncate text-xs leading-tight font-semibold tabular-nums">{children}</dd>
     </div>
   );
 }
 
-/**
- * R13: the numbers T3 Code knows about the chat, at the side of the Box: tokens, cost, tool uses
- * and duration. A number the provider has not reported is left out, never made up.
- */
-function BoxChatNumbers({ shell }: { readonly shell: ThreadShell }) {
+// R13: the numbers T3 Code knows about the chat, at the side of the Box as the design draws
+// them. A number the provider has not reported shows as a dash, never as a made-up value.
+function BoxChatNumbers({ shell }: { readonly shell: ThreadShell | null }) {
+  const gt = useGT();
+  return (
+    <dl
+      aria-label={gt`Chat numbers`}
+      className="flex w-24 shrink-0 flex-col rounded-e-xl border-s border-border/60 bg-muted/50 px-2 py-1"
+    >
+      {shell === null ? <BoxNoNumbers /> : <BoxLiveNumbers shell={shell} />}
+    </dl>
+  );
+}
+
+function BoxNoNumbers() {
+  const gt = useGT();
+  const none = gt`–`;
+  return (
+    <>
+      <BoxNumber label={gt`Tokens`}>{none}</BoxNumber>
+      <BoxNumber label={gt`Cost`}>{none}</BoxNumber>
+      <BoxNumber label={gt`Tool uses`}>{none}</BoxNumber>
+      <BoxNumber label={gt`Time`}>{none}</BoxNumber>
+    </>
+  );
+}
+
+function BoxLiveNumbers({ shell }: { readonly shell: ThreadShell }) {
   const gt = useGT();
   const m = useMessages();
   const locale = useFormattingLocale();
+  const none = gt`–`;
   const projection = useEnvironmentQueryData(
     boardEnvironment.chatUsage({
       environmentId: shell.environmentId,
@@ -129,40 +158,35 @@ function BoxChatNumbers({ shell }: { readonly shell: ThreadShell }) {
   const workingSince = resolveThreadWorkingStartedAt(shell);
   const workingSinceMs = workingSince === null ? Number.NaN : Date.parse(workingSince);
   const finishedMs = boxFinishedRunMs(shell.latestRun) ?? usage?.durationMs ?? null;
-  const hasDuration = !Number.isNaN(workingSinceMs) || finishedMs !== null;
-  if (usage === null && !hasDuration) return null;
   return (
-    <dl
-      aria-label={gt`Chat numbers`}
-      className="absolute top-0 left-full ml-2 flex w-36 flex-col gap-1 rounded-lg border border-border/60 bg-card/80 p-2 text-xs"
-    >
-      {usage === null ? null : (
-        <BoxNumber label={gt`Tokens`}>
-          {usage.maxTokens == null
+    <>
+      <BoxNumber label={gt`Tokens`}>
+        {usage === null
+          ? none
+          : usage.maxTokens == null
             ? formatContextWindowTokens(usage.usedTokens, locale)
             : `${formatContextWindowTokens(usage.usedTokens, locale)} / ${formatContextWindowTokens(usage.maxTokens, locale)}`}
-        </BoxNumber>
-      )}
-      {usage?.cost == null ? null : (
-        <BoxNumber label={gt`Cost`}>
-          {usage.cost.currency === "USD"
+      </BoxNumber>
+      <BoxNumber label={gt`Cost`}>
+        {usage?.cost == null
+          ? none
+          : usage.cost.currency === "USD"
             ? formatUsd(usage.cost.amount, locale)
             : `${usage.cost.amount} ${usage.cost.currency}`}
-        </BoxNumber>
-      )}
-      {usage?.toolUses == null ? null : (
-        <BoxNumber label={gt`Tool uses`}>{formatCount(usage.toolUses, locale)}</BoxNumber>
-      )}
-      {hasDuration ? (
-        <BoxNumber label={gt`Duration`}>
-          {Number.isNaN(workingSinceMs) ? (
-            formatWorkingDurationLabel(finishedMs ?? 0, m)
-          ) : (
-            <BoxWorkingDuration environmentId={shell.environmentId} startedMs={workingSinceMs} />
-          )}
-        </BoxNumber>
-      ) : null}
-    </dl>
+      </BoxNumber>
+      <BoxNumber label={gt`Tool uses`}>
+        {usage?.toolUses == null ? none : formatCount(usage.toolUses, locale)}
+      </BoxNumber>
+      <BoxNumber label={gt`Time`}>
+        {!Number.isNaN(workingSinceMs) ? (
+          <BoxWorkingDuration environmentId={shell.environmentId} startedMs={workingSinceMs} />
+        ) : finishedMs === null ? (
+          none
+        ) : (
+          formatWorkingDurationLabel(finishedMs, m)
+        )}
+      </BoxNumber>
+    </>
   );
 }
 
@@ -177,20 +201,14 @@ function BoxModel(props: {
       ? null
       : (providers.find((entry) => entry.instanceId === selection.instanceId) ?? null),
   );
-  if (selection === null) {
-    return (
-      <span className="text-muted-foreground/70">
-        <T>No model</T>
-      </span>
-    );
-  }
+  if (selection === null) return null;
   const model = provider?.models.find((entry) => entry.slug === selection.model);
   const name = model
     ? getTriggerDisplayModelName(model, provider?.driver)
     : formatModelSlugName(selection.model);
   return (
-    <span className="truncate">
-      {provider?.displayName === undefined ? name : `${provider.displayName} · ${name}`}
+    <span className="min-w-0 truncate rounded-md border border-border bg-background px-1.5 text-2xs text-foreground/80">
+      {name}
     </span>
   );
 }
@@ -217,194 +235,233 @@ function BoxLocation(props: {
 }
 
 /**
- * One Box on the Board. Before it is started it shows its prompt, skill, location and model and
- * can be edited and started. Once it has its chat it is that chat (R4): it shows the chat's own
- * model, location, status and numbers, live, and a click goes to the chat's page (R6).
- * It is memoised and reads only its own Box, so a change to another Box does not redraw it.
+ * One Box, drawn as the design draws it: status, model, title, skill, location, latest OUTPUT
+ * (R9) and the chat's numbers at its side (R13). Once it has its chat it is that chat (R4): a
+ * click goes to the chat's page (R6). `arriving` and `failed` come from `stepDeliveries`.
  */
 export const BoardBoxNode = memo(function BoardBoxNode(props: {
   readonly environmentId: EnvironmentId;
   readonly box: BoardBox;
   readonly canEdit: boolean;
+  readonly arriving: BoardDelivery | undefined;
+  readonly failed: BoardDelivery | undefined;
   /** Opens the dialog that edits this Box. Keep its identity stable across renders. */
   readonly onEdit: (id: BoardBoxId) => void;
 }) {
-  const { environmentId, box, canEdit } = props;
+  const { environmentId, box, canEdit, arriving, failed } = props;
   const gt = useGT();
   const navigate = useNavigate();
-  const move = useBoardStore((state) => boxMoveGesture(state.gesture, box.id));
-  const apply = useApplyBoard(environmentId);
+  const move = useBoardStore((state) => stepMoveGesture(state.gesture, box.id));
   const startBox = useStartBox(environmentId);
   const removeBox = useRemoveBox(environmentId);
+  const { runStep } = useRunBoard(environmentId);
   const chatId = box.threadId ?? box.startingThreadId;
   const threadRef = chatId === undefined ? null : scopeThreadRef(environmentId, chatId);
   const shell = useQuietThreadShell(threadRef);
   // R4: while a start is still unanswered, the Box is that chat only once T3 Code shows the chat.
   const chatRef = box.threadId !== null || shell !== null ? threadRef : null;
-  // Reads the Box's place when it moves: it may have been moved from another client meanwhile.
-  const moveBy = (dx: number, dy: number) => {
-    const current = readShownBoard(environmentId)?.boxes.find(
-      (candidate) => candidate.id === box.id,
-    );
-    if (current === undefined) return;
-    void apply([{ type: "box.update", id: box.id, x: current.x + dx, y: current.y + dy }]);
+  const { drag, onMoveKey } = useStepMove(environmentId, box, canEdit);
+  const title = stepName(box);
+  const rest = box.prompt.slice(box.prompt.indexOf(title) + title.length).trim();
+  const working = shell !== null && resolveThreadWorkingStartedAt(shell) !== null;
+  const openChat = () => {
+    if (chatRef === null) return;
+    // R6: the chat's own page, not a panel beside the Board.
+    void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(chatRef) });
   };
-  const drag = useBoardPointerDrag(environmentId, {
-    begin: () =>
-      canEdit ? { kind: "move", boxIds: new Set([box.id]), subCanvasId: null, dx: 0, dy: 0 } : null,
-    commit: (gesture) => moveBy(gesture.dx, gesture.dy),
-  });
 
-  const prompt = (
-    <p
-      className={cn(
-        "text-start text-sm whitespace-pre-wrap",
-        // A Box with a chat also shows the chat's title, which leaves room for one line less.
-        chatRef === null ? "line-clamp-4" : "line-clamp-3",
-        box.prompt === "" && "text-muted-foreground/70",
-      )}
-      dir={textDirection(box.prompt)}
-    >
-      {box.prompt === "" ? gt`No prompt` : box.prompt}
-    </p>
-  );
+  const note =
+    failed?.failed !== undefined ? (
+      <span className="text-destructive-foreground">{failed.failed}</span>
+    ) : arriving !== undefined ? (
+      arriving.text === "" ? (
+        <T>Starting</T>
+      ) : (
+        <T>An OUTPUT is arriving along a Line</T>
+      )
+    ) : box.output !== undefined ? (
+      <>
+        <b className="me-1 rounded border border-success/30 bg-success/8 px-1 text-3xs tracking-wide text-success-foreground">
+          <T>OUTPUT</T>
+        </b>
+        <span dir={textDirection(box.output.text)}>{box.output.text.replace(/\s+/g, " ")}</span>
+      </>
+    ) : chatRef === null ? (
+      boxCanStart(box) ? (
+        <T>No chat yet</T>
+      ) : (
+        <T>Needs a prompt, a location and a model</T>
+      )
+    ) : null;
 
   return (
     <article
-      aria-label={shell === null ? gt`Box` : gt`Box: ${{ title: shell.title }}`}
+      aria-label={title === "" ? gt`Box` : gt`Box: ${{ title }}`}
       className={cn(
-        "absolute flex touch-none flex-col rounded-lg border border-border bg-card text-card-foreground shadow-sm select-none",
+        "group/step absolute flex touch-none rounded-xl border bg-card text-card-foreground shadow-sm outline-none select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+        chatRef === null ? "border-dashed border-border" : "border-border",
+        working && "border-primary/60",
+        failed !== undefined && "border-destructive/60",
         canEdit && "cursor-grab",
         move !== null && "z-10 cursor-grabbing shadow-lg",
       )}
       data-board-item=""
+      // The Box itself takes focus, so the arrow keys move it without a separate grip.
+      tabIndex={canEdit ? 0 : undefined}
       style={{
         left: box.x + (move?.dx ?? 0),
         top: box.y + (move?.dy ?? 0),
         width: BOARD_BOX_SIZE.width,
         height: BOARD_BOX_SIZE.height,
       }}
+      onKeyDown={(event) => {
+        if (event.target === event.currentTarget) onMoveKey(event);
+      }}
       {...drag.handlers}
     >
-      <header className="flex h-9 shrink-0 items-center gap-1 border-b border-border/60 px-1.5">
-        {canEdit ? (
-          <SharedTooltipTrigger
-            label={gt`Move with the arrow keys`}
-            render={
-              <Button
-                aria-label={gt`Move Box`}
-                size="icon-xs"
-                variant="ghost-muted"
-                onKeyDown={(event) => {
-                  const step = arrowKeyStep(event.key);
-                  if (step === null) return;
-                  event.preventDefault();
-                  moveBy(step.x, step.y);
-                }}
-              >
-                <GripVerticalIcon />
-              </Button>
-            }
-          />
-        ) : null}
-        <div className="flex min-w-0 flex-1 items-center">
+      <span
+        aria-hidden
+        className={cn(
+          "absolute inset-y-2.5 -left-px w-[3px] rounded-full",
+          failed !== undefined
+            ? "bg-destructive"
+            : working
+              ? "bg-primary motion-safe:animate-status-pulse"
+              : box.output !== undefined
+                ? "bg-success"
+                : "bg-border",
+        )}
+      />
+      <div className="relative flex min-w-0 flex-1 flex-col gap-1 py-2 ps-3 pe-2">
+        <div className="flex h-5 min-w-0 items-center gap-1.5 pe-16">
           {chatRef === null ? (
-            <span className="truncate text-xs text-muted-foreground">
+            <Badge variant="secondary">
               <T>Not started</T>
-            </span>
+            </Badge>
           ) : shell === null ? null : (
             <BoxChatStatus shell={shell} />
           )}
+          <BoxModel environmentId={environmentId} selection={shell?.modelSelection ?? box.model} />
         </div>
-        {canEdit && chatRef === null ? (
-          <SharedTooltipTrigger
-            label={gt`Start`}
-            render={
-              <Button
-                {...BOARD_CONTROL_PROPS}
-                aria-label={gt`Start Box`}
-                disabled={!boxCanStart(box)}
-                size="icon-xs"
-                variant="ghost"
-                onClick={() => void startBox(box)}
-              >
-                <PlayIcon />
-              </Button>
-            }
-          />
-        ) : null}
-        {/* R4: what a start asked T3 Code for is what its chat starts with, so it is not edited. */}
-        {canEdit && chatRef === null && box.startingThreadId === undefined ? (
-          <SharedTooltipTrigger
-            label={gt`Edit`}
-            render={
-              <Button
-                {...BOARD_CONTROL_PROPS}
-                aria-label={gt`Edit Box`}
-                size="icon-xs"
-                variant="ghost"
-                onClick={() => props.onEdit(box.id)}
-              >
-                <PencilIcon />
-              </Button>
-            }
-          />
-        ) : null}
         {canEdit ? (
-          <SharedTooltipTrigger
-            label={chatRef === null ? gt`Remove` : gt`Remove from the Board. The chat stays.`}
-            render={
-              <Button
-                {...BOARD_CONTROL_PROPS}
-                aria-label={gt`Remove Box`}
-                size="icon-xs"
-                variant="ghost-destructive"
-                onClick={() => void removeBox(box)}
-              >
-                <Trash2Icon />
-              </Button>
-            }
-          />
+          <div className="absolute top-1 right-1 flex items-center opacity-0 group-focus-within/step:opacity-100 group-hover/step:opacity-100">
+            {chatRef === null ? (
+              <SharedTooltipTrigger
+                label={gt`Start`}
+                render={
+                  <Button
+                    {...BOARD_CONTROL_PROPS}
+                    aria-label={gt`Start Box`}
+                    // The server is starting this Box with what came along a Line.
+                    disabled={!boxCanStart(box) || arriving !== undefined}
+                    size="icon-xs"
+                    variant="ghost"
+                    onClick={() => void startBox(box)}
+                  >
+                    <PlayIcon />
+                  </Button>
+                }
+              />
+            ) : (
+              <SharedTooltipTrigger
+                label={gt`Run again in the same chat`}
+                render={
+                  <Button
+                    {...BOARD_CONTROL_PROPS}
+                    aria-label={gt`Run Box again`}
+                    disabled={working || box.threadId === null}
+                    size="icon-xs"
+                    variant="ghost"
+                    onClick={() => runStep(box.id)}
+                  >
+                    <RotateCwIcon />
+                  </Button>
+                }
+              />
+            )}
+            {/* R4: what a start asked T3 Code for is what its chat starts with, so it is not edited. */}
+            {chatRef === null && box.startingThreadId === undefined ? (
+              <SharedTooltipTrigger
+                label={gt`Edit`}
+                render={
+                  <Button
+                    {...BOARD_CONTROL_PROPS}
+                    aria-label={gt`Edit Box`}
+                    size="icon-xs"
+                    variant="ghost"
+                    onClick={() => props.onEdit(box.id)}
+                  >
+                    <PencilIcon />
+                  </Button>
+                }
+              />
+            ) : null}
+            <SharedTooltipTrigger
+              label={chatRef === null ? gt`Remove` : gt`Remove from the Board. The chat stays.`}
+              render={
+                <Button
+                  {...BOARD_CONTROL_PROPS}
+                  aria-label={gt`Remove Box`}
+                  size="icon-xs"
+                  variant="ghost-destructive"
+                  onClick={() => void removeBox(box)}
+                >
+                  <Trash2Icon />
+                </Button>
+              }
+            />
+          </div>
         ) : null}
-      </header>
-      {chatRef === null ? (
-        <div className="min-h-0 flex-1 overflow-hidden px-2.5 py-2">{prompt}</div>
-      ) : (
         <button
-          aria-label={shell === null ? gt`Open chat` : gt`Open chat: ${{ title: shell.title }}`}
-          className="flex min-h-0 flex-1 cursor-pointer flex-col overflow-hidden px-2.5 py-2 text-start outline-none hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          aria-label={
+            chatRef === null
+              ? gt`Edit Box`
+              : shell === null
+                ? gt`Open chat`
+                : gt`Open chat: ${{ title: shell.title }}`
+          }
+          className="flex min-h-0 flex-1 cursor-pointer flex-col gap-0.5 overflow-hidden rounded-md text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:cursor-default"
+          disabled={chatRef === null && (!canEdit || box.startingThreadId !== undefined)}
           type="button"
           onClick={(event) => {
             if (drag.consumeDragClick(event)) return;
-            // R6: the chat's own page, not a panel beside the Board.
-            void navigate({
-              to: "/$environmentId/$threadId",
-              params: buildThreadRouteParams(chatRef),
-            });
+            if (chatRef === null) props.onEdit(box.id);
+            else openChat();
           }}
         >
-          {shell === null ? null : (
+          <span
+            className={cn(
+              "line-clamp-2 text-sm leading-snug font-semibold",
+              title === "" && "font-normal text-muted-foreground",
+            )}
+            dir={textDirection(title)}
+          >
+            {title === "" ? gt`Empty Box` : title}
+          </span>
+          {rest === "" ? null : (
             <span
-              className="mb-1 block truncate text-xs font-medium text-muted-foreground"
-              dir={textDirection(shell.title)}
+              className="line-clamp-2 text-xs leading-snug text-muted-foreground"
+              dir={textDirection(rest)}
             >
-              {shell.title}
+              {rest.replace(/\s+/g, " ")}
             </span>
           )}
-          {prompt}
         </button>
-      )}
-      <footer className="flex h-7 shrink-0 items-center gap-1.5 border-t border-border/60 px-2.5 text-xs text-muted-foreground">
-        {box.skill === null ? null : (
-          <span className="max-w-24 shrink-0 truncate rounded bg-muted px-1 font-mono">
-            {`$${box.skill}`}
+        <div className="mt-auto flex min-w-0 flex-col gap-0.5 text-xs">
+          {box.skill === null ? null : (
+            <span className="truncate font-mono text-primary">{`$${box.skill}`}</span>
+          )}
+          <span className="truncate font-mono text-muted-foreground">
+            <BoxLocation
+              environmentId={environmentId}
+              projectId={shell?.projectId ?? box.location}
+            />
           </span>
-        )}
-        <BoxLocation environmentId={environmentId} projectId={shell?.projectId ?? box.location} />
-        <span aria-hidden>·</span>
-        <BoxModel environmentId={environmentId} selection={shell?.modelSelection ?? box.model} />
-      </footer>
-      {shell === null ? null : <BoxChatNumbers shell={shell} />}
+          <span className="truncate text-2xs text-muted-foreground">{note}</span>
+        </div>
+      </div>
+      <BoxChatNumbers shell={shell} />
+      {canEdit ? <BoardStepHandle environmentId={environmentId} stepId={box.id} /> : null}
     </article>
   );
 });

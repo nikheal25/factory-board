@@ -34,7 +34,10 @@ export function useBoardPointerDrag(
         if (event.button !== 0 || !(event.target instanceof Element)) return;
         // React also sends presses inside a popup here, when the popup was opened from the thing.
         if (!event.currentTarget.contains(event.target)) return;
-        if (event.target.closest("[data-board-control]")) return;
+        // A control inside the thing is used, not dragged. A control that is itself the thing
+        // dragged, as the handle a Line is drawn from is, starts its own drag.
+        const control = event.target.closest("[data-board-control]");
+        if (control !== null && control !== event.currentTarget) return;
         const base = options.begin();
         if (base === null) return;
         const { pointerId, clientX: startX, clientY: startY } = event;
