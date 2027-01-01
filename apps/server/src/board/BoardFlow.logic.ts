@@ -8,7 +8,8 @@ import type {
   BoardDelivery,
   BoardDeliveryId,
 } from "@t3tools/contracts/board";
-import { BOARD_HUMAN_APPROVAL, boxStartMessage } from "@t3tools/shared/board";
+import { BOARD_HUMAN_APPROVAL } from "@t3tools/shared/board";
+import * as DateTime from "effect/DateTime";
 
 // The words and ids the Board uses when work flows along a Line (R9 to R12). Kept apart from the
 // service that asks T3 Code, so each rule is tested by itself.
@@ -37,6 +38,19 @@ export function deliveryMessageIds(id: BoardDeliveryId): {
   return { commandId: CommandId.make(key), messageId: MessageId.make(key) };
 }
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/**
+ * R30: when a run started, in the words its group is named with in the left-hand list, such as
+ * "1 Jan 14:05". It is the server's own time, and is stored with the run, so every client shows
+ * the one name.
+ */
+export function runStartedAt(time: DateTime.Zoned): string {
+  const { day, month, hour, minute } = DateTime.toParts(time);
+  const clock = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+  return `${day} ${MONTHS[month - 1]} ${clock}`;
+}
+
 /** What a Box is called where it is named: the first line of its prompt that has words. */
 export function boxTitle(box: Pick<BoardBox, "prompt">): string {
   return (
@@ -63,11 +77,11 @@ function outputMessage(delivery: Pick<BoardDelivery, "text">, fromTitle: string 
  * delivery with no OUTPUT is a run (R20): the Box's own prompt, to start it or to run it again.
  */
 export function boxDeliveryMessage(
-  box: Pick<BoardBox, "prompt" | "skill" | "threadId">,
+  box: Pick<BoardBox, "prompt" | "threadId">,
   delivery: Pick<BoardDelivery, "text">,
   fromTitle: string | null,
 ): string {
-  const prompt = boxStartMessage(box);
+  const { prompt } = box;
   if (delivery.text === "") return prompt;
   const output = outputMessage(delivery, fromTitle);
   if (box.threadId !== null) return output;
@@ -110,27 +124,37 @@ export function readCheckAnswer(reply: string): {
 export const HUMAN_APPROVAL_WORKFLOW = {
   name: "factory-board-human-approval",
   file: "factory-board-human-approval.ts",
-  // One question with one choice. Ticket 03: nothing but approving is specified.
   ...BOARD_HUMAN_APPROVAL,
+  // A run keeps the version it started with (../workflows/workflow.ts), so version 1, which
+  // offered approving only, stays for the questions that were asked with it.
   source: `const { workflow, ask, title } = T3;
 
 // Written by the Factory Board. A Human approval step starts one run of this each time an OUTPUT
-// reaches it, and sends the OUTPUT on when the question is answered.
+// reaches it. Approve sends the OUTPUT on. No stops it at the step.
+const payload = Schema.Struct({ text: Schema.String, output: Schema.String, from: Schema.String });
+
+const asking = (choices) =>
+  Effect.fn(function* (asked) {
+    yield* title(\`Human approval: \${asked.text}\`);
+    const answer = yield* ask("${BOARD_HUMAN_APPROVAL.question}", {
+      title: asked.text,
+      choices,
+      data: { from: asked.from, output: asked.output },
+    });
+    const choice = Option.isSome(answer) ? answer.value.choice : null;
+    return { approved: choice === "${BOARD_HUMAN_APPROVAL.choice}", no: choice === "${BOARD_HUMAN_APPROVAL.no}" };
+  });
+
+export const approveOnly = workflow(
+  "factory-board-human-approval",
+  { version: 1, payload },
+  asking(["${BOARD_HUMAN_APPROVAL.choice}"]),
+);
+
 export default workflow(
   "factory-board-human-approval",
-  {
-    version: 1,
-    payload: Schema.Struct({ text: Schema.String, output: Schema.String, from: Schema.String }),
-  },
-  Effect.fn(function* (payload) {
-    yield* title(\`Human approval: \${payload.text}\`);
-    const answer = yield* ask("${BOARD_HUMAN_APPROVAL.question}", {
-      title: payload.text,
-      choices: ["${BOARD_HUMAN_APPROVAL.choice}"],
-      data: { from: payload.from, output: payload.output },
-    });
-    return { approved: Option.isSome(answer) && answer.value.choice === "${BOARD_HUMAN_APPROVAL.choice}" };
-  }),
+  { version: 2, payload },
+  asking(["${BOARD_HUMAN_APPROVAL.choice}", "${BOARD_HUMAN_APPROVAL.no}"]),
 );
 `,
 } as const;

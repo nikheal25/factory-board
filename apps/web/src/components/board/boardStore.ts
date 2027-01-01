@@ -25,6 +25,8 @@ export type BoardGesture =
   | {
       readonly kind: "resize";
       readonly subCanvasId: BoardSubCanvasId;
+      /** The smallest size the drag gives it, read once when the drag begins. */
+      readonly min: { readonly width: number; readonly height: number };
       readonly dx: number;
       readonly dy: number;
     }

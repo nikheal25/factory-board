@@ -17,18 +17,19 @@ import { ClockIcon, PencilIcon, Trash2Icon } from "lucide-react";
 import { memo, type ReactNode } from "react";
 
 import { cn } from "../../lib/utils";
+import ChatMarkdown from "../ChatMarkdown";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "../../textDirection";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
 import { BoardStepHandle } from "./BoardStepHandle";
 import { stepMoveGesture, useBoardStore } from "./boardStore";
-import { useApplyBoard } from "./useBoard";
 import { BOARD_CONTROL_PROPS } from "./useBoardPointerDrag";
-import { useRunBoard, useStepMove } from "./useBoardSteps";
+import { useRemoveStep, useRunBoard, useStepMove } from "./useBoardSteps";
 
 interface StepNodeProps<Step extends BoardStep> {
   readonly environmentId: EnvironmentId;
@@ -42,12 +43,13 @@ interface StepNodeProps<Step extends BoardStep> {
 }
 
 // What every step that is not a Box shares: its place, its drag, moving with the arrow keys
-// while it has focus, and the handle Lines are drawn from.
+// while it has focus, Enter opening its editor as on a Box, and the handle Lines are drawn from.
 function StepFrame(props: {
   readonly environmentId: EnvironmentId;
   readonly step: BoardStep;
   readonly canEdit: boolean;
   readonly label: string;
+  readonly onEdit: ((id: BoardStepId) => void) | null;
   readonly className: string;
   readonly children: ReactNode;
 }) {
@@ -67,26 +69,33 @@ function StepFrame(props: {
       style={{ left: step.x + (move?.dx ?? 0), top: step.y + (move?.dy ?? 0), ...stepSize(step) }}
       tabIndex={canEdit ? 0 : undefined}
       onKeyDown={(event) => {
-        if (event.target === event.currentTarget) onMoveKey(event);
+        if (event.target !== event.currentTarget) return;
+        if (event.key !== "Enter" || props.onEdit === null) return onMoveKey(event);
+        event.preventDefault();
+        props.onEdit(step.id);
       }}
       {...drag.handlers}
     >
       {props.children}
-      {canEdit ? <BoardStepHandle environmentId={environmentId} stepId={step.id} /> : null}
+      {canEdit ? (
+        <BoardStepHandle environmentId={environmentId} name={props.label} stepId={step.id} />
+      ) : null}
     </article>
   );
 }
 
-// The edit and remove controls of a step, shown while the pointer or focus is on it.
+// The edit and remove controls of a step, shown while the pointer or focus is on it. `name` is
+// the step's own label, so a screen reader tells one step's controls from another's.
 function StepControls(props: {
   readonly environmentId: EnvironmentId;
   readonly step: BoardStep;
+  readonly name: string;
   readonly onEdit: ((id: BoardStepId) => void) | null;
   readonly className: string;
 }) {
   const gt = useGT();
-  const apply = useApplyBoard(props.environmentId);
-  const { onEdit, step } = props;
+  const removeStep = useRemoveStep(props.environmentId);
+  const { onEdit, step, name } = props;
   return (
     <div
       className={cn(
@@ -100,7 +109,7 @@ function StepControls(props: {
           render={
             <Button
               {...BOARD_CONTROL_PROPS}
-              aria-label={gt`Edit`}
+              aria-label={gt`Edit ${{ name }}`}
               size="icon-xs"
               variant="ghost"
               onClick={() => onEdit(step.id)}
@@ -115,10 +124,10 @@ function StepControls(props: {
         render={
           <Button
             {...BOARD_CONTROL_PROPS}
-            aria-label={gt`Remove`}
+            aria-label={gt`Remove ${{ name }}`}
             size="icon-xs"
             variant="ghost-destructive"
-            onClick={() => void apply([{ type: "step.remove", id: step.id }])}
+            onClick={() => void removeStep(step.id)}
           >
             <Trash2Icon />
           </Button>
@@ -149,13 +158,15 @@ export const BoardCheckNode = memo(function BoardCheckNode(props: StepNodeProps<
           : null;
   const reason = checking ? null : (failed?.failed ?? step.last?.reason ?? null);
   const isFailed = !checking && (answer === "failed" || failed !== undefined);
+  const label = gt`Check: ${{ question: step.question }}`;
   return (
     <StepFrame
       canEdit={canEdit}
       className="grid place-items-center text-center"
       environmentId={environmentId}
-      label={gt`Check: ${{ question: step.question }}`}
+      label={label}
       step={step}
+      onEdit={canEdit ? props.onEdit : null}
     >
       <span
         aria-hidden
@@ -183,20 +194,27 @@ export const BoardCheckNode = memo(function BoardCheckNode(props: StepNodeProps<
         )}
       </span>
       {reason === null || reason === "" ? null : (
-        <p
-          className={cn(
-            "absolute top-full left-1/2 line-clamp-3 w-52 -translate-x-1/2 text-2xs leading-snug",
-            isFailed ? "text-destructive-foreground" : "text-muted-foreground",
-          )}
-          dir={textDirection(reason)}
+        // The reason is cut to fit under the step; T3 Code's tooltip shows all of it.
+        <SharedTooltipTrigger
+          label={reason}
+          render={
+            <p
+              className={cn(
+                "absolute top-full left-1/2 line-clamp-3 w-52 -translate-x-1/2 text-2xs leading-snug",
+                isFailed ? "text-destructive-foreground" : "text-muted-foreground",
+              )}
+              dir={textDirection(reason)}
+            />
+          }
         >
           {reason}
-        </p>
+        </SharedTooltipTrigger>
       )}
       {canEdit ? (
         <StepControls
           className="absolute -top-3 left-1/2 -translate-x-1/2"
           environmentId={environmentId}
+          name={label}
           step={step}
           onEdit={props.onEdit}
         />
@@ -207,9 +225,9 @@ export const BoardCheckNode = memo(function BoardCheckNode(props: StepNodeProps<
 
 /**
  * A Human approval (R12): the step where the owner is required. It shows whether an OUTPUT has
- * reached it, is waiting for him, or is approved. The question itself is T3 Code's own workflow
- * question, which T3 Code shows in its Workflows inbox; Approve here answers that same question
- * with T3 Code's `workflows.answer`.
+ * reached it, is waiting for him, or how he answered, and the OUTPUT he is asked about. The
+ * question is T3 Code's own workflow question, which T3 Code also shows in its Workflows inbox;
+ * Approve and No here answer that same question with T3 Code's `workflows.answer`.
  */
 export const BoardHumanApprovalNode = memo(function BoardHumanApprovalNode(
   props: StepNodeProps<BoardHumanApproval>,
@@ -226,11 +244,12 @@ export const BoardHumanApprovalNode = memo(function BoardHumanApprovalNode(
   });
   const waiting = arriving !== undefined;
   const runId = arriving?.workflowRunId;
-  const approve = async () => {
+  const label = gt`Human approval: ${{ text: step.text }}`;
+  const answerWith = async (choice: string) => {
     if (runId === undefined) return;
     const result = await answer({
       environmentId,
-      input: { runId, name: BOARD_HUMAN_APPROVAL.question, choice: BOARD_HUMAN_APPROVAL.choice },
+      input: { runId, name: BOARD_HUMAN_APPROVAL.question, choice },
     });
     if (result._tag === "Success") return;
     toastManager.add({
@@ -245,22 +264,32 @@ export const BoardHumanApprovalNode = memo(function BoardHumanApprovalNode(
     <StepFrame
       canEdit={canEdit}
       className={cn(
-        "flex flex-col gap-1.5 rounded-xl border bg-warning/4 px-2.5 py-2 shadow-xs",
+        // The tint lies over the card's own colour, so what is under the step does not show.
+        "flex flex-col gap-1.5 rounded-xl border bg-card bg-linear-to-b from-warning/4 to-warning/4 px-2.5 py-2 shadow-xs",
         waiting ? "border-warning ring-3 ring-warning/20" : "border-warning/40",
-        failed !== undefined && !waiting && "border-destructive/60",
+        (failed !== undefined || step.no === true) && !waiting && "border-destructive/60",
       )}
       environmentId={environmentId}
-      label={gt`Human approval: ${{ text: step.text }}`}
+      label={label}
       step={step}
+      onEdit={canEdit ? props.onEdit : null}
     >
       <div className="flex h-5 items-center gap-1.5">
         {waiting ? (
           <Badge variant="warning">
             <T>Waiting</T>
           </Badge>
+        ) : failed !== undefined ? (
+          <Badge variant="error">
+            <T>Failed</T>
+          </Badge>
         ) : step.approved ? (
           <Badge variant="success">
             <T>Approved</T>
+          </Badge>
+        ) : step.no === true ? (
+          <Badge variant="error">
+            <T>No</T>
           </Badge>
         ) : (
           <Badge variant="secondary">
@@ -272,6 +301,7 @@ export const BoardHumanApprovalNode = memo(function BoardHumanApprovalNode(
           <StepControls
             className=""
             environmentId={environmentId}
+            name={label}
             step={step}
             onEdit={props.onEdit}
           />
@@ -280,29 +310,58 @@ export const BoardHumanApprovalNode = memo(function BoardHumanApprovalNode(
       <p
         className={cn(
           "text-sm leading-snug font-medium",
-          // The Approve button or the failure takes the second line's room.
-          waiting || failed !== undefined ? "line-clamp-1" : "line-clamp-2",
+          // The buttons, the failure or what No did takes the second line's room.
+          waiting || failed !== undefined || step.no === true ? "line-clamp-1" : "line-clamp-2",
         )}
         dir={textDirection(step.text)}
       >
         {step.text}
       </p>
       {waiting ? (
-        <div>
+        <div className="flex items-center gap-1" {...BOARD_CONTROL_PROPS}>
           <Button
-            {...BOARD_CONTROL_PROPS}
             disabled={!canAnswer || runId === undefined}
             size="xs"
-            onClick={() => void approve()}
+            onClick={() => void answerWith(BOARD_HUMAN_APPROVAL.choice)}
           >
             <T>Approve</T>
           </Button>
+          <Button
+            disabled={!canAnswer || runId === undefined}
+            size="xs"
+            variant="outline"
+            onClick={() => void answerWith(BOARD_HUMAN_APPROVAL.no)}
+          >
+            <T>No</T>
+          </Button>
+          <span className="flex-1" />
+          <Popover>
+            <PopoverTrigger render={<Button size="xs" variant="ghost" />}>
+              <T>OUTPUT</T>
+            </PopoverTrigger>
+            <PopoverPopup align="start" aria-label={gt`The OUTPUT to approve`} width="md">
+              <div
+                className="max-h-72 overflow-y-auto text-sm select-text"
+                dir={textDirection(arriving.text)}
+              >
+                {/* R9: the OUTPUT is a chat's final response, so it is shown as T3 Code shows one. */}
+                <ChatMarkdown cwd={undefined} text={arriving.text} />
+              </div>
+            </PopoverPopup>
+          </Popover>
         </div>
-      ) : failed?.failed === undefined ? null : (
-        <p className="line-clamp-2 text-2xs leading-snug text-destructive-foreground">
+      ) : failed?.failed !== undefined ? (
+        <SharedTooltipTrigger
+          label={failed.failed}
+          render={<p className="line-clamp-2 text-2xs leading-snug text-destructive-foreground" />}
+        >
           {failed.failed}
+        </SharedTooltipTrigger>
+      ) : step.no === true ? (
+        <p className="text-2xs leading-snug text-muted-foreground">
+          <T>The flow stopped here.</T>
         </p>
-      )}
+      ) : null}
     </StepFrame>
   );
 });
@@ -314,7 +373,7 @@ export const BoardHumanApprovalNode = memo(function BoardHumanApprovalNode(
 export const BoardStartNode = memo(function BoardStartNode(props: StepNodeProps<BoardStart>) {
   const { environmentId, step, canEdit } = props;
   const gt = useGT();
-  const { runStep } = useRunBoard(environmentId);
+  const { runStart } = useRunBoard(environmentId);
   return (
     <StepFrame
       canEdit={canEdit}
@@ -322,6 +381,7 @@ export const BoardStartNode = memo(function BoardStartNode(props: StepNodeProps<
       environmentId={environmentId}
       label={gt`Start`}
       step={step}
+      onEdit={null}
     >
       <ClockIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1 truncate text-sm font-semibold">
@@ -330,13 +390,13 @@ export const BoardStartNode = memo(function BoardStartNode(props: StepNodeProps<
       {canEdit ? (
         <>
           <SharedTooltipTrigger
-            label={gt`Start the steps after this now`}
+            label={gt`Run the steps after this now, in new chats`}
             render={
               <Button
                 {...BOARD_CONTROL_PROPS}
                 size="xs"
                 variant="outline"
-                onClick={() => runStep(step.id)}
+                onClick={() => void runStart(step.id)}
               >
                 <T>Run</T>
               </Button>
@@ -345,6 +405,7 @@ export const BoardStartNode = memo(function BoardStartNode(props: StepNodeProps<
           <StepControls
             className="absolute end-3 -top-6"
             environmentId={environmentId}
+            name={gt`Start`}
             step={step}
             onEdit={null}
           />

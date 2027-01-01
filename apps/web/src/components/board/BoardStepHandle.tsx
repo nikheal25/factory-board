@@ -69,8 +69,10 @@ function LineTargets(props: {
 export function BoardStepHandle(props: {
   readonly environmentId: EnvironmentId;
   readonly stepId: BoardStepId;
+  /** The step's own label, so a screen reader tells one step's handle from another's. */
+  readonly name: string;
 }) {
-  const { environmentId, stepId } = props;
+  const { environmentId, stepId, name } = props;
   const gt = useGT();
   const [open, setOpen] = useState(false);
   const drawLine = useDrawLine(environmentId);
@@ -89,7 +91,7 @@ export function BoardStepHandle(props: {
           <button
             {...BOARD_CONTROL_PROPS}
             {...drag.handlers}
-            aria-label={gt`Draw a Line from this step. Drag to another step, or press to choose one.`}
+            aria-label={gt`Draw a Line from ${{ name }}. Drag to another step, or press to choose one.`}
             className="absolute top-1/2 -right-2 size-4 -translate-y-1/2 cursor-crosshair touch-none rounded-full border-2 border-primary bg-background opacity-0 outline-none group-focus-within/step:opacity-100 group-hover/step:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-popup-open:opacity-100"
             type="button"
             onClick={(event) => {

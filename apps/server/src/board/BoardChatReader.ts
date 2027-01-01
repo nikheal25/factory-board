@@ -1,6 +1,7 @@
 import type { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { BoardChatReadError } from "@t3tools/contracts/board";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
@@ -18,6 +19,8 @@ export interface BoardChat {
   readonly prompt: string;
   readonly location: ProjectId;
   readonly model: ModelSelection;
+  /** The access the chat has, as T3 Code holds it for the thread. */
+  readonly runtimeMode: RuntimeMode;
   /** Whether a turn of the chat is running or queued right now. */
   readonly working: boolean;
 }
@@ -89,6 +92,7 @@ const make = Effect.gen(function* () {
         prompt: messages[0]?.text ?? "",
         location: shell.projectId,
         model: shell.modelSelection,
+        runtimeMode: shell.runtimeMode,
         working: shell.activeRunId !== null,
       };
     },

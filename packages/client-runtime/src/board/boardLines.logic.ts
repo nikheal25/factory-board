@@ -17,6 +17,19 @@ import { type BoardArea, type BoardPoint, boardSteps } from "./boardCanvas.logic
 // (docs/factory-board/poc.html, `connect`, `route` and `backSet`).
 
 /**
+ * R12: whether a run that reaches `steps` reaches a Human approval that cannot ask the owner,
+ * because T3 Code's workflows, which it asks with, are off on the Board's server.
+ */
+export function runCannotAsk(
+  steps: ReadonlyArray<BoardBox | BoardStep>,
+  workflowsEnabled: boolean,
+): boolean {
+  return (
+    !workflowsEnabled && steps.some((step) => !isBoardBox(step) && step.kind === "humanApproval")
+  );
+}
+
+/**
  * The Line a drag from one step to another makes, as the design's `connect` does: the first Line
  * from a Check is its yes, the next its no. Null when the Board takes no such Line: the same
  * step, two steps already joined that way, a Start as the end, or a Check that has both Lines.

@@ -1,5 +1,6 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { BoardDeliveryId } from "@t3tools/contracts/board";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -10,9 +11,10 @@ import {
   deliveryThreadId,
   HUMAN_APPROVAL_WORKFLOW,
   readCheckAnswer,
+  runStartedAt,
 } from "./BoardFlow.logic.ts";
 
-const notRun = { prompt: "Fix what the scan found", skill: null, threadId: null };
+const notRun = { prompt: "Fix what the scan found", threadId: null };
 const hasRun = { ...notRun, threadId: ThreadId.make("thread-1") };
 
 describe("How R9 and R10 are applied", () => {
@@ -32,8 +34,9 @@ describe("How R9 and R10 are applied", () => {
     );
   });
 
-  it("R18: a Box driven by a skill starts with the skill, then the prompt, then the OUTPUT", () => {
-    const message = boxDeliveryMessage({ ...notRun, skill: "tdd" }, { text: "spec" }, "Plan");
+  it("R18: a skill named in the prompt starts the chat as it was typed, then the OUTPUT", () => {
+    const driven = { ...notRun, prompt: "$tdd Fix what the scan found" };
+    const message = boxDeliveryMessage(driven, { text: "spec" }, "Plan");
 
     expect(message.startsWith("$tdd Fix what the scan found\n\n[Board: OUTPUT")).toBe(true);
   });
@@ -128,9 +131,25 @@ describe("Human approval", () => {
     expect(HUMAN_APPROVAL_WORKFLOW.source.toLowerCase()).not.toContain("needs you");
   });
 
-  it("R12: the question offers approving and nothing else", () => {
+  it("R28: the question offers Approve and No, and nothing else", () => {
     expect(HUMAN_APPROVAL_WORKFLOW.source).toContain(
-      `choices: ["${HUMAN_APPROVAL_WORKFLOW.choice}"]`,
+      '{ version: 2, payload },\n  asking(["Approve", "No"]),',
     );
+  });
+
+  it("R28: a question asked before No was offered keeps the workflow version it was asked with", () => {
+    expect(HUMAN_APPROVAL_WORKFLOW.source).toContain(
+      '{ version: 1, payload },\n  asking(["Approve"]),',
+    );
+  });
+});
+
+describe("R30: the runs of a Sub-canvas", () => {
+  it("a run is named with the day and the time it started, in the server's own time", () => {
+    const inMelbourne = (utc: string) =>
+      DateTime.makeZonedUnsafe(utc, { timeZone: "Australia/Melbourne" });
+
+    expect(runStartedAt(inMelbourne("2027-01-01T03:05:00Z"))).toBe("1 Jan 14:05");
+    expect(runStartedAt(inMelbourne("2026-12-30T22:00:00Z"))).toBe("31 Dec 09:00");
   });
 });

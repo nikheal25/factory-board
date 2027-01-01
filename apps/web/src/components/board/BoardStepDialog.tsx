@@ -77,6 +77,9 @@ export function BoardStepDialog(props: {
   const [saving, setSaving] = useState(false);
   const selection = useBoardModel(environmentId, null, model);
 
+  // As the design saves it: a step that is left with no words gets the design's own.
+  const written = text.trim() !== "" ? text : kind === "check" ? gt`Yes or no?` : gt`Approve`;
+
   const save = async () => {
     const place =
       request.mode === "add"
@@ -94,8 +97,8 @@ export function BoardStepDialog(props: {
               type: "step.add",
               step:
                 kind === "check"
-                  ? { kind, ...place, question: text, model: selection }
-                  : { kind, ...place, text, approved: false },
+                  ? { kind, ...place, question: written, model: selection }
+                  : { kind, ...place, text: written, approved: false },
             },
           ]
         : opened === null
@@ -105,7 +108,11 @@ export function BoardStepDialog(props: {
                 type: "step.update",
                 id: opened.id,
                 // Only what was changed is sent, so a change another client made meanwhile is kept.
-                ...(text === openedText ? {} : kind === "check" ? { question: text } : { text }),
+                ...(written === openedText
+                  ? {}
+                  : kind === "check"
+                    ? { question: written }
+                    : { text: written }),
                 ...(kind !== "check" || sameModel(selection, openedModel)
                   ? {}
                   : { model: selection }),

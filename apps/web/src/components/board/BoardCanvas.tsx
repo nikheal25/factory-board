@@ -9,8 +9,8 @@ import {
   fitViewport,
   freeArea,
   freePlaceInSubCanvas,
+  growSubCanvasOperations,
   freePosition,
-  INITIAL_BOARD_VIEWPORT,
   NEW_SUB_CANVAS_SIZE,
   panToShow,
   panViewport,
@@ -22,12 +22,13 @@ import {
   wheelViewport,
   zoomViewport,
 } from "@t3tools/client-runtime/board/canvas";
+import { editBoxRequest } from "@t3tools/client-runtime/board/box";
 import { linesBack, stepDeliveries } from "@t3tools/client-runtime/board/lines";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type Board,
   type BoardBox,
-  type BoardBoxId,
+  BoardBoxId,
   type BoardEditOperation,
   type BoardStep,
   BoardStepId,
@@ -40,7 +41,7 @@ import {
   readSubCanvasFile,
 } from "@t3tools/shared/board";
 import { T, useGT } from "gt-react";
-import { FrameIcon, MinusIcon, PlusIcon, UploadIcon } from "lucide-react";
+import { DownloadIcon, FrameIcon, MinusIcon, PlusIcon } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { randomUUID } from "../../lib/utils";
@@ -50,7 +51,6 @@ import { Menu, MenuItem, MenuItemDetail, MenuItemLabel, MenuPopup, MenuTrigger }
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
 import { BoardAddChatDialog } from "./BoardAddChatDialog";
-import { BoardBoxDialog, type BoardBoxDialogRequest } from "./BoardBoxDialog";
 import { BoardBoxNode } from "./BoardBoxNode";
 import { BoardLineBeingDrawn, BoardLineNode } from "./BoardLines";
 import { BoardLocationDialog } from "./BoardLocationDialog";
@@ -60,6 +60,7 @@ import { selectBoardViewport, useBoardStore } from "./boardStore";
 import { BoardSubCanvasNode } from "./BoardSubCanvasNode";
 import { readShownBoard, useApplyBoard } from "./useBoard";
 import { useAddChatsToBoard } from "./useBoardChats";
+import { useOpenBoxDraft } from "./useBoxDraft";
 
 // Board units between a Sub-canvas and the copy "Use at another location" puts below it.
 const COPY_GAP = 70;
@@ -195,16 +196,15 @@ export function BoardCanvas(props: {
   const surfaceRef = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const focusByKeyboard = useRef(false);
   const lastPointer = useRef<{ readonly x: number; readonly y: number } | null>(null);
   const pan = useRef<{ readonly pointerId: number; x: number; y: number } | null>(null);
-  const [boxDialog, setBoxDialog] = useState<BoardBoxDialogRequest | null>(null);
   const [stepDialog, setStepDialog] = useState<BoardStepDialogRequest | null>(null);
   const [addingChat, setAddingChat] = useState<NewStepPlace | null>(null);
   const [locationRequest, setLocationRequest] = useState<LocationRequest | null>(null);
   const setViewport = useBoardStore((state) => state.setViewport);
   const selectLine = useBoardStore((state) => state.selectLine);
   const apply = useApplyBoard(environmentId);
+  const openBoxDraft = useOpenBoxDraft(environmentId);
   const addChats = useAddChatsToBoard(environmentId);
 
   /** The surface's size on the screen. */
@@ -222,9 +222,8 @@ export function BoardCanvas(props: {
     screenToBoard(selectBoardViewport(environmentId)(useBoardStore.getState()), surfaceCentre());
   const zoomBy = (factor: number | null) =>
     setViewport(environmentId, (viewport) =>
-      factor === null
-        ? INITIAL_BOARD_VIEWPORT
-        : zoomViewport(viewport, surfaceCentre(), viewport.zoom * factor),
+      // A reset is to the design's 100%, around what the owner is looking at, so he stays there.
+      zoomViewport(viewport, surfaceCentre(), factor === null ? 1 : viewport.zoom * factor),
     );
   /** Every area that is drawn on the Board. */
   const drawnAreas = (shown: Board): ReadonlyArray<BoardArea> => [
@@ -259,33 +258,39 @@ export function BoardCanvas(props: {
     return () => surface.removeEventListener("wheel", onWheel);
   }, [environmentId, setViewport]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- T3 Code's thread drop event carries no position and a focus event does not say what moved it, so the Board keeps the pointer's last place and the last kind of input
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- T3 Code's thread drop event carries no position, so the Board keeps the pointer's last place
   useEffect(() => {
     const remember = (event: PointerEvent) => {
       lastPointer.current = { x: event.clientX, y: event.clientY };
     };
-    // Whether focus that moves next was moved with the keyboard: only that focus pans the Board.
-    const pressed = () => {
-      focusByKeyboard.current = false;
-    };
-    const typed = () => {
-      focusByKeyboard.current = true;
-    };
     // Capture phase: the list's drag listens on the document and sends the drop from there.
     window.addEventListener("pointermove", remember, true);
     window.addEventListener("pointerup", remember, true);
-    window.addEventListener("pointerdown", pressed, true);
-    window.addEventListener("keydown", typed, true);
-    // A key pressed to leave the window is not a move of focus inside the Board.
-    window.addEventListener("blur", pressed);
     return () => {
       window.removeEventListener("pointermove", remember, true);
       window.removeEventListener("pointerup", remember, true);
-      window.removeEventListener("pointerdown", pressed, true);
-      window.removeEventListener("keydown", typed, true);
-      window.removeEventListener("blur", pressed);
     };
   }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a selected Line has no focus of its own, so the key that removes it is heard on the window, as the design hears it on the document
+  useEffect(() => {
+    if (!canEdit) return;
+    const removeSelectedLine = (event: KeyboardEvent) => {
+      if (event.key !== "Delete" && event.key !== "Backspace") return;
+      const { selectedLine } = useBoardStore.getState();
+      const { target } = event;
+      const surface = surfaceRef.current;
+      if (selectedLine === null || surface === null || !(target instanceof HTMLElement)) return;
+      // Not while typing, and not from a dialog or a menu that is open over the Board.
+      if (target.isContentEditable || target.matches("input, textarea, select")) return;
+      if (target !== document.body && !surface.contains(target)) return;
+      event.preventDefault();
+      selectLine(null);
+      void apply([{ type: "line.remove", id: selectedLine }]);
+    };
+    window.addEventListener("keydown", removeSelectedLine);
+    return () => window.removeEventListener("keydown", removeSelectedLine);
+  }, [apply, canEdit, selectLine]);
 
   useThreadContextDrop(surfaceRef, environmentId, "board", (refs) => {
     if (!canEdit) return;
@@ -322,7 +327,7 @@ export function BoardCanvas(props: {
 
   const editBox = (id: BoardBoxId) => {
     const box = readShownBoard(environmentId)?.boxes.find((candidate) => candidate.id === id);
-    if (box !== undefined) setBoxDialog({ mode: "edit", box });
+    if (box !== undefined) void openBoxDraft(editBoxRequest(environmentId, box), box);
   };
   const editStep = (id: BoardStepId) => {
     const step = readShownBoard(environmentId)?.steps.find((candidate) => candidate.id === id);
@@ -357,14 +362,18 @@ export function BoardCanvas(props: {
     return {
       at: { x: place.x, y: place.y },
       subCanvasId: subCanvas.id,
-      before:
-        place.height === subCanvas.height
-          ? []
-          : [{ type: "subCanvas.update", id: subCanvas.id, height: place.height }],
+      before: shown === null ? [] : growSubCanvasOperations(shown, subCanvas.id, place.height),
     };
   };
-  const addBoxTo = (subCanvasId: BoardSubCanvasId) =>
-    setBoxDialog({ mode: "add", ...newStepPlace("box", subCanvasId) });
+  // R18: a Box is written in T3 Code's new-chat view, and is added to the Board when it is sent.
+  const addBoxTo = (subCanvasId: BoardSubCanvasId | null) => {
+    // Where it goes is settled when it is saved: the Board can change while it is written.
+    const { at, subCanvasId: into } = newStepPlace("box", subCanvasId);
+    void openBoxDraft(
+      { mode: "add", environmentId, id: BoardBoxId.make(randomUUID()), ...at, subCanvasId: into },
+      null,
+    );
+  };
   const addStart = () => {
     const place = newStepPlace("start", null);
     void apply([
@@ -494,7 +503,7 @@ export function BoardCanvas(props: {
               label={gt`Bring in an exported sub-canvas`}
               render={
                 <Button size="sm" variant="ghost" onClick={() => fileInputRef.current?.click()}>
-                  <UploadIcon />
+                  <DownloadIcon />
                   <T>Import</T>
                 </Button>
               }
@@ -509,9 +518,7 @@ export function BoardCanvas(props: {
                 <T>Add</T>
               </MenuTrigger>
               <MenuPopup align="start">
-                <MenuItem
-                  onClick={() => setBoxDialog({ mode: "add", ...newStepPlace("box", null) })}
-                >
+                <MenuItem onClick={() => addBoxTo(null)}>
                   <MenuItemLabel>
                     <T>Box</T>
                   </MenuItemLabel>
@@ -579,17 +586,26 @@ export function BoardCanvas(props: {
         <BoardZoomControls environmentId={environmentId} onFit={fit} onZoom={zoomBy} />
       </div>
       <div
-        ref={surfaceRef}
+        ref={(surface) => {
+          surfaceRef.current = surface;
+          // As in the design, a Board with no view of its own yet on this client is shown whole.
+          const viewed = useBoardStore.getState().viewports[environmentId] !== undefined;
+          if (surface !== null && !viewed) fit();
+        }}
         aria-label={gt`Board. Arrow keys pan, plus and minus zoom, zero resets the zoom.`}
         className="absolute inset-0 cursor-grab touch-none overflow-clip outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:cursor-grabbing data-[thread-context-over]:ring-2 data-[thread-context-over]:ring-primary/60 data-[thread-context-over]:ring-inset"
         role="application"
         tabIndex={0}
+        // T3 Code's focus (lib/workspaceFocus.ts) comes back here, not to the first tool, when a
+        // panel over the Board closes or the control that had focus goes.
+        data-workspace-focus-default=""
         {...threadContextDropTargetProps()}
         onFocus={(event) => {
           // The Board does not scroll, so keyboard focus on something out of view pans to it.
+          // Focus that a click or T3 Code's own focus moved leaves the view where the owner put it.
           const item = event.target;
           if (item === event.currentTarget || !event.currentTarget.contains(item)) return;
-          if (!focusByKeyboard.current) return;
+          if (!item.matches(":focus-visible")) return;
           const surface = event.currentTarget.getBoundingClientRect();
           // The tools lie over the Board's top edge, so what is under them is not in view.
           const top = toolbarRef.current?.getBoundingClientRect().bottom ?? surface.top;
@@ -709,13 +725,6 @@ export function BoardCanvas(props: {
           </p>
         ) : null}
       </div>
-      {boxDialog === null ? null : (
-        <BoardBoxDialog
-          environmentId={environmentId}
-          request={boxDialog}
-          onClose={() => setBoxDialog(null)}
-        />
-      )}
       {stepDialog === null ? null : (
         <BoardStepDialog
           environmentId={environmentId}

@@ -45,6 +45,7 @@ const layerChats = (chat: ChatNow) =>
                 prompt: "analyse the code\nand create understanding.md",
                 location,
                 model,
+                runtimeMode: "approval-required" as const,
                 working: chat.working,
               }
             : null,
@@ -91,7 +92,6 @@ const box: BoardBox = {
   x: 30,
   y: 40,
   prompt: "set up git",
-  skill: "setup",
   location,
   model,
   threadId: null,
@@ -104,7 +104,6 @@ const claimStart = (threadId: ThreadId) =>
     id: box.id,
     threadId,
     prompt: box.prompt,
-    skill: box.skill,
     location,
     model,
   }) as const;
@@ -222,9 +221,9 @@ describe("BoardService", () => {
           x: 5,
           y: 6,
           prompt: "analyse the code\nand create understanding.md",
-          skill: null,
           location,
           model,
+          runtimeMode: "approval-required",
           threadId: existingChat,
           subCanvasId: null,
         };

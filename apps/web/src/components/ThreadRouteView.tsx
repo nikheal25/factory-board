@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { isBoxDraftGroup } from "@t3tools/client-runtime/board/box";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import {
@@ -13,6 +14,7 @@ import { T, useMessages } from "gt-react";
 import { useEffect, useState } from "react";
 
 import ChatView from "./ChatView";
+import { BoardBoxDraftPanel } from "./board/BoardBoxDraftPanel";
 import { PoppedOutThreadState } from "./ThreadPopoutHost";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
 import {
@@ -222,6 +224,14 @@ export function ThreadRouteView({
           forceExpandedMobileComposer
         />
       );
+      // Factory Board: a draft that is a Box is written in a panel over the Board.
+      if (isBoxDraftGroup(draftSession.group)) {
+        view = (
+          <BoardBoxDraftPanel draftId={target.draftId} group={draftSession.group}>
+            {view}
+          </BoardBoxDraftPanel>
+        );
+      }
     } else if (draftRedirect && hiddenKeys.has(threadKey(draftRedirect))) {
       // Back to a promoted draft whose thread is now hidden: never mount it.
       redirect = <Navigate to="/" replace />;

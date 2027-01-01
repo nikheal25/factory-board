@@ -4,7 +4,6 @@ import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
@@ -48,6 +47,12 @@ const ENDED_WORKFLOW_STATUSES: ReadonlySet<string> = new Set([
   "cancelled",
 ]);
 
+/** R12: how the owner answered a Human approval, or null when the question ended unanswered. */
+export interface BoardHumanAnswer {
+  readonly answer: "approved" | "no" | null;
+  readonly reason: string;
+}
+
 /**
  * R1: what the Board's flows ask of T3 Code, each done by the T3 Code feature named on it. It is
  * its own service so the flow's rules can be tested without a running orchestrator.
@@ -83,10 +88,11 @@ export class BoardT3Code extends Context.Service<
       readonly output: string;
       readonly from: string;
     }) => Effect.Effect<{ readonly questionId: string }, BoardT3CodeError>;
-    /** R12: how a question ended, once it has. `reason` is what T3 Code says when not approved. */
-    readonly answered: (
-      questionId: string,
-    ) => Effect.Effect<{ readonly approved: boolean; readonly reason: string }>;
+    /**
+     * R12: how a question ended, once it has. `answer` is null when it ended without the owner
+     * answering, and `reason` is then what T3 Code says happened.
+     */
+    readonly answered: (questionId: string) => Effect.Effect<BoardHumanAnswer>;
     /** Takes a question back, so the owner is no longer asked. */
     readonly withdraw: (questionId: string) => Effect.Effect<void>;
   }
@@ -134,12 +140,16 @@ const make = Effect.gen(function* () {
     refusedAs("answerCheck"),
   );
 
-  // A server that has never asked has no such workflow: its definition file is saved once.
+  // A server that has never asked has no such workflow, and one that asked before the Board
+  // offered No has a file without that choice. The file is made this Board's once per server.
+  let saved = false;
   const saveWorkflow = Effect.fn("BoardT3Code.saveWorkflow")(function* () {
+    if (saved) return;
+    const { file, source } = HUMAN_APPROVAL_WORKFLOW;
     const { files } = yield* definitions.read;
-    if (files.some((file) => file.name === HUMAN_APPROVAL_WORKFLOW.file)) return false;
-    return (yield* definitions.save(HUMAN_APPROVAL_WORKFLOW.file, HUMAN_APPROVAL_WORKFLOW.source))
-      .changed;
+    saved =
+      files.some((candidate) => candidate.name === file && candidate.source === source) ||
+      (yield* definitions.save(file, source)).changed;
   });
 
   const ask = Effect.fn("BoardT3Code.ask")(function* (input: {
@@ -148,36 +158,32 @@ const make = Effect.gen(function* () {
     readonly output: string;
     readonly from: string;
   }) {
-    const start = workflows.start(
+    yield* saveWorkflow();
+    const started = yield* workflows.start(
       HUMAN_APPROVAL_WORKFLOW.name,
       { text: input.text, output: input.output, from: input.from },
       { idempotencyKey: input.key },
     );
-    const first = yield* Effect.exit(start);
-    const started =
-      Exit.isFailure(first) && (yield* saveWorkflow()) ? yield* Effect.exit(start) : first;
-    return { questionId: (yield* started).runId };
+    return { questionId: started.runId };
   }, refusedAs("ask"));
 
   const answered = Effect.fn("BoardT3Code.answered")(function* (questionId: string) {
     const run = yield* workflows.waitFor(questionId, (candidate) =>
       ENDED_WORKFLOW_STATUSES.has(candidate.status),
     );
-    const result = run.result;
-    const approved =
-      run.status === "completed" &&
-      typeof result === "object" &&
-      result !== null &&
-      "approved" in result &&
-      result.approved === true;
+    const result = run.status === "completed" ? run.result : null;
+    const chose = (key: "approved" | "no") =>
+      typeof result === "object" && result !== null && key in result && Reflect.get(result, key);
     return {
-      approved,
-      reason: run.detail ?? `The question ended as ${run.status} and was not approved.`,
-    };
+      answer: chose("approved") === true ? "approved" : chose("no") === true ? "no" : null,
+      reason: run.detail ?? `The question ended as ${run.status} and was not answered.`,
+    } as const;
   });
 
   const withdraw = Effect.fn("BoardT3Code.withdraw")(function* (questionId: string) {
-    yield* Effect.ignore(workflows.cancel(questionId, "Its step was removed from the Board."));
+    yield* Effect.ignore(
+      workflows.cancel(questionId, "The Board no longer waits for this answer."),
+    );
   });
 
   return BoardT3Code.of({ turns, launch, send, answerCheck, ask, answered, withdraw });

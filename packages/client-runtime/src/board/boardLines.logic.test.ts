@@ -15,6 +15,7 @@ import {
   lineBetween,
   lineRoute,
   linesBack,
+  runCannotAsk,
   stepDeliveries,
   stepName,
 } from "./boardLines.logic.ts";
@@ -27,7 +28,6 @@ const box = (name: string, x = 0, y = 0): BoardBox => ({
   y,
   subCanvasId: null,
   prompt: `${name} prompt\nsecond line`,
-  skill: null,
   location: null,
   model: null,
   threadId: null,
@@ -59,6 +59,24 @@ const board = (
   steps: Array<BoardStep>,
   lines: Array<BoardLine>,
 ): Board => ({ ...EMPTY_BOARD, boxes, steps, lines });
+
+describe("a run that reaches a Human approval", () => {
+  const approval: BoardStep = {
+    kind: "humanApproval",
+    id: id("approve"),
+    x: 0,
+    y: 0,
+    subCanvasId: null,
+    text: "Ship it?",
+    approved: false,
+  };
+
+  it("R12: it cannot ask the owner while T3 Code's workflows are off, and says so before it runs", () => {
+    expect(runCannotAsk([box("build"), approval], false)).toBe(true);
+    expect(runCannotAsk([box("build"), approval], true)).toBe(false);
+    expect(runCannotAsk([box("build"), check("valid")], false)).toBe(false);
+  });
+});
 
 describe("drawing a Line", () => {
   const drawn = board([box("a"), box("b")], [check("check"), start("start")], []);

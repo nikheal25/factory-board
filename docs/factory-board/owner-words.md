@@ -124,3 +124,85 @@ Said after tickets 02 and 03 were built and their pull request was open.
 - "Update the tickets on what is done and what is not."
 - "Next ticket will be testing and improvements. That is it."
 - "Also have one ticket for documentation."
+
+## 14. The skill of a Box (1 January 2027)
+
+Said after he used the dialog that adds a Box. These words replace "a skill" in the list of what a Box has.
+
+- "What is the point of having a skill as a separate thing? The user can just type the skill there as well."
+- "I need an option to select the skills while we type there. Not like this."
+- "Yes, I made up my mind. It needs to be removed completely."
+
+## 15. Writing a Box (1 January 2027)
+
+Said after he typed `$` in the dialog that adds a Box and no skills were listed. The spelling is corrected; the words are his.
+
+- "We do not need two separate chat boxes. We need to reuse the same component from T3."
+- "It should be exactly like the main T3. We must have location or no location like T3."
+- "Why am I not able to add a project? It should be able to add that."
+- "It should be just like the main chat. You will not implement any features. You will just enable the ones which are already there."
+
+Said after he saw the Box being written on a separate page:
+
+- "It does not look natural when I type the prompt of the Box. It opens a new chat, which is fine, but it does not give any indication of how it can be used or where it will go."
+- "Ideally I would prefer having this box in the same Board, but with all these functionalities."
+
+## 16. After the first review of the Board (1 January 2027)
+
+Said after an agent reviewed the Board and he used it himself. The spelling is corrected; the words are his.
+
+The header of a Sub-canvas:
+
+- "'Use at another location' looks so misleading. By default it should just show the folder where it is at."
+- "Check how T3 works. By default when you are in the chat it shows the things the way they are, where they are."
+- "The colour button is not visible. I need to click on the three dots as well. Export is wrong, it looks like import."
+
+Run:
+
+- "The Run button is wrong. It just starts running things. At least it should have a box to confirm."
+- "Biggest bug I found: when I click on Run it continues the same message. That was not needed. It should start a new one. When I click on Run it should show the box telling that."
+- On the words in that box ("Each Box this run reaches starts a new chat. 1 Box has a chat now. That chat leaves the Board. It stays in T3 Code and is not stopped."): "No long message like this. Be a simple and easy to understand message. And remove that."
+
+Removing:
+
+- "Canvas delete is just wrong. I deleted one sub-canvas and only the sub-canvas was deleted, not the items in it. All should be deleted. And it should show the confirm box telling what will happen."
+- "Undo should be there if it is provided in T3. No new implementation, ever."
+
+Human approval:
+
+- "No means it will just stop, telling it is no."
+
+The rest of the review:
+
+- "General rule: no new implementation for them. Follow the T3 standard."
+- "You can ignore small review items like the ones for the touch screen."
+
+The runs of a Sub-canvas, to be worked on last:
+
+- "In each sub-canvas we need the history of the sub-canvas's runs. If I run one now and a few Boxes ran, that is one run for that sub-canvas. When I click on Run again, it will start new fresh chats for them, but the older runs and the older history of that sub-canvas should be there."
+- "I really want it to be visible in the same canvas but without cluttering the UI. This is one item, so let's work on that at the last."
+
+## 17. Runs, and the second review (1 January 2027, later)
+
+Said after he ran a Sub-canvas a second time, and after a second agent reviewed the Board. The spelling is corrected; the words are his.
+
+Runs:
+
+- "I started a new run. Where are the older runs? How do you show the history for a sub-canvas?"
+- "No new implementation allowed. Tell me if that is possible or not. Only minimal or smallest changes that are legit are allowed."
+- "Yes of course that is needed. But tell me how you will show the runs. And yes, we are calling it runs."
+
+What he was then told, and answered "Ok. Implement it." to:
+
+- Each run of a sub-canvas is its own T3 Code thread group in the left-hand list, named by the sub-canvas and when the run started, for example "Walk test · run 1 Jan 15:40".
+- Every chat the run starts is in that group, also one it reaches later through a Line or an approval, and also a Box in another sub-canvas that a Line leads to.
+- The older runs stay in the list as their own groups. The canvas shows the current run.
+- Run from a Start, and "Run again" on one Box inside a sub-canvas, is one run with its own group. A Box in no sub-canvas stays in the "Board" group.
+- Nothing new is built for it: thread groups are T3 Code's own, and are shown while Settings, Labs, "Thread groups" is on.
+
+The second review (26 items, pasted by him as "Factory Board review: issues only"):
+
+- "Fix it all."
+- "Ok. Implement it. Also address the feedbacks. Run the reviews and find the issues. Use Opus subagent for it. This is not sustainable for me to find bugs and fix them. This is the final pass. Run as long as you like. Final outcome I want a proper PR with video recording. That will be the last thing you will do once all the changes were done."
+
+What he was told of the review before he said "fix it all": real and worth fixing are items 1, 4 to 11, 15 and 20; his call are 2 (a Human approval while Workflows is off) and 3 (one click removes a Box); not legit under his rules, so left, are 13, 16 to 19 and 21 to 26; not checked were 12 and 14.

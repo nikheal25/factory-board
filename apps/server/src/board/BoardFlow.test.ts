@@ -8,6 +8,7 @@ import {
   BoardLineId,
   type BoardOperation,
   BoardStepId,
+  BoardSubCanvasId,
 } from "@t3tools/contracts/board";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -59,7 +60,7 @@ const makeT3 = Effect.gen(function* () {
   };
 });
 type T3 = Effect.Success<typeof makeT3>;
-type Answer = { readonly approved: boolean; readonly reason: string };
+type Answer = BoardT3Code.BoardHumanAnswer;
 
 const answerOf = Effect.fn("answerOf")(function* (t3: T3, questionId: string) {
   const known = t3.answers.get(questionId) ?? (yield* Deferred.make<Answer>());
@@ -74,7 +75,15 @@ const layerT3 = (t3: T3) =>
       BoardChatReader.BoardChatReader.of({
         read: (threadId) =>
           Effect.succeed(
-            t3.chats.has(threadId) ? { prompt: "", location, model, working: false } : null,
+            t3.chats.has(threadId)
+              ? {
+                  prompt: "",
+                  location,
+                  model,
+                  runtimeMode: "full-access" as const,
+                  working: false,
+                }
+              : null,
           ),
         outputOf: (threadId, run) =>
           Effect.succeed(t3.chats.get(threadId)?.find((turn) => turn.runId === run.id) ?? null),
@@ -145,7 +154,6 @@ const box = (id: string, prompt: string, threadId: ThreadId | null): BoardBox =>
   x: 0,
   y: 0,
   prompt,
-  skill: null,
   location,
   model,
   threadId,
@@ -353,7 +361,6 @@ describe("BoardFlow", () => {
                 id: BoardBoxId.make("scan"),
                 threadId: scan,
                 prompt: "Scan the repo",
-                skill: null,
                 location,
                 model,
               },
@@ -472,7 +479,10 @@ describe("BoardFlow", () => {
             assert.strictEqual(still.deliveries[0]?.workflowRunId, question);
             assert.strictEqual(yield* Queue.size(t3.sent), 0);
 
-            yield* Deferred.succeed(yield* answerOf(t3, question), { approved: true, reason: "" });
+            yield* Deferred.succeed(yield* answerOf(t3, question), {
+              answer: "approved",
+              reason: "",
+            });
             return yield* Effect.all([
               Queue.take(t3.sent),
               boardWhen((now) => now.deliveries.length === 0),
@@ -487,6 +497,153 @@ describe("BoardFlow", () => {
           board.steps.map((step) => step.kind === "humanApproval" && step.approved),
           [true],
         );
+      }).pipe(Effect.provide(layerState)),
+  );
+
+  it.effect("R28: when the owner answers No, the OUTPUT goes no further and the step says No", () =>
+    Effect.gen(function* () {
+      const t3 = yield* makeT3;
+      t3.chats.set(scan, []);
+      t3.chats.set(fix, []);
+
+      const board = yield* serving(
+        t3,
+        Effect.gen(function* () {
+          yield* apply([
+            { type: "box.add", box: box("scan", "Make the code changes", scan) },
+            { type: "box.add", box: box("fix", "Make the pull request", fix) },
+            {
+              type: "step.add",
+              step: {
+                kind: "humanApproval",
+                id: BoardStepId.make("approve"),
+                x: 0,
+                y: 0,
+                subCanvasId: null,
+                text: "Approve before the pull request",
+                approved: false,
+              },
+            },
+            line("l1", "scan", "approve"),
+            line("l2", "approve", "fix"),
+          ]);
+          yield* finishTurn(t3, scan, output(1, "The changes are made."));
+          const waiting = yield* boardWhen((now) =>
+            now.deliveries.some((delivery) => delivery.workflowRunId !== undefined),
+          );
+          const question = waiting.deliveries[0]?.workflowRunId ?? assert.fail("nothing was asked");
+          yield* Deferred.succeed(yield* answerOf(t3, question), { answer: "no", reason: "" });
+          return yield* boardWhen((now) => now.deliveries.length === 0);
+        }),
+      );
+
+      assert.strictEqual(yield* Queue.size(t3.sent), 0);
+      assert.deepStrictEqual(
+        board.steps.map((step) => step.kind === "humanApproval" && step.no),
+        [true],
+      );
+    }).pipe(Effect.provide(layerState)),
+  );
+
+  it.effect("R7: a Box's chat starts with the access the Box was given", () =>
+    Effect.gen(function* () {
+      const t3 = yield* makeT3;
+
+      const launched = yield* serving(
+        t3,
+        Effect.gen(function* () {
+          yield* apply([
+            {
+              type: "box.add",
+              box: { ...box("scan", "Scan the repo", null), runtimeMode: "approval-required" },
+            },
+            { type: "step.run", id: BoardStepId.make("scan"), runId: "one" },
+          ]);
+          return yield* Queue.take(t3.launched);
+        }),
+      );
+
+      assert.strictEqual(launched.runtimeMode, "approval-required");
+    }).pipe(Effect.provide(layerState)),
+  );
+
+  it.effect(
+    "R26: a Box that has a chat and is run starts a new chat, and gets no message in the old one",
+    () =>
+      Effect.gen(function* () {
+        const t3 = yield* makeT3;
+        t3.chats.set(scan, []);
+
+        const [launched, board] = yield* serving(
+          t3,
+          Effect.gen(function* () {
+            yield* apply([
+              { type: "box.add", box: box("scan", "Scan the repo", scan) },
+              { type: "step.run", id: BoardStepId.make("scan"), runId: "again" },
+            ]);
+            return yield* Effect.all([
+              Queue.take(t3.launched),
+              boardWhen(
+                (now) => now.deliveries.length === 0 && find(now, "scan")?.threadId != null,
+              ),
+            ]);
+          }),
+        );
+
+        assert.notStrictEqual(launched.threadId, scan);
+        assert.strictEqual(launched.initialMessage?.text, "Scan the repo");
+        assert.strictEqual(find(board, "scan")?.threadId, launched.threadId);
+        assert.strictEqual(yield* Queue.size(t3.sent), 0);
+      }).pipe(Effect.provide(layerState)),
+  );
+
+  it.effect(
+    "R30: every chat a run of a Sub-canvas starts is in that run's group, and a second run's chats are in another",
+    () =>
+      Effect.gen(function* () {
+        const t3 = yield* makeT3;
+        const train = BoardSubCanvasId.make("train");
+        const inTrain = (entry: BoardBox) => ({ ...entry, subCanvasId: train });
+
+        const [first, later, again] = yield* serving(
+          t3,
+          Effect.gen(function* () {
+            yield* apply([
+              {
+                type: "subCanvas.add",
+                subCanvas: {
+                  id: train,
+                  name: "Release train",
+                  x: 0,
+                  y: 0,
+                  width: 800,
+                  height: 400,
+                  colour: null,
+                },
+              },
+              { type: "box.add", box: inTrain(box("scan", "Scan the repo", null)) },
+              { type: "box.add", box: inTrain(box("fix", "Fix what the scan found", null)) },
+              line("l1", "scan", "fix"),
+              { type: "subCanvas.run", id: train, runId: "one" },
+            ]);
+            const first = yield* Queue.take(t3.launched);
+            const started = first.threadId ?? assert.fail("the run started no chat");
+            yield* boardWhen((now) => find(now, "scan")?.threadId === started);
+            yield* finishTurn(t3, started, output(1, "CVE-2026-1 in lodash"));
+            const later = yield* Queue.take(t3.launched);
+            yield* apply([{ type: "subCanvas.run", id: train, runId: "two" }]);
+            return [first, later, yield* Queue.take(t3.launched)] as const;
+          }),
+        );
+
+        assert.strictEqual(first.group?.id, "factory-board-run-one");
+        assert.match(
+          first.group?.name ?? "",
+          /^Release train · run \d{1,2} [A-Z][a-z]{2} \d\d:\d\d$/,
+        );
+        assert.deepStrictEqual(later.group, first.group);
+        assert.strictEqual(again.group?.id, "factory-board-run-two");
+        assert.notStrictEqual(again.threadId, first.threadId);
       }).pipe(Effect.provide(layerState)),
   );
 

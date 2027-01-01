@@ -12,6 +12,7 @@ import {
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { applyBoardOperations, EMPTY_BOARD } from "@t3tools/shared/board";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -24,6 +25,7 @@ import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import * as ServerConfig from "../config.ts";
 import * as BoardChatReader from "./BoardChatReader.ts";
+import { runStartedAt } from "./BoardFlow.logic.ts";
 
 /**
  * The one Board of this environment (R2). It is stored as `board.json` in the state directory, the
@@ -136,6 +138,13 @@ const make = Effect.gen(function* () {
     return { ...line, carry };
   });
 
+  // R30: a run is named with when it started. The time is this server's, whoever asked.
+  const timed = Effect.fn("BoardService.timed")(function* (operation: BoardOperation) {
+    if (operation.type !== "step.run" && operation.type !== "subCanvas.run") return operation;
+    const now = DateTime.setZone(yield* DateTime.now, DateTime.zoneMakeLocal());
+    return { ...operation, at: runStartedAt(now) };
+  });
+
   const apply: BoardService["Service"]["apply"] = Effect.fn("BoardService.apply")(
     function* (operations) {
       const asked = yield* Effect.forEach(operations, settled);
@@ -143,7 +152,9 @@ const make = Effect.gen(function* () {
       return yield* SynchronizedRef.modifyEffect(state, (stored) =>
         Effect.gen(function* () {
           const board = yield* loaded(stored);
-          const carried = yield* Effect.forEach(kept, (operation) => carrying(board, operation));
+          const carried = yield* Effect.forEach(kept, (operation) =>
+            Effect.flatMap(carrying(board, operation), timed),
+          );
           const result = applyBoardOperations(board, carried);
           const accepted = carried.filter((_, index) => result.applied[index]);
           if (accepted.length > 0) {
@@ -193,11 +204,11 @@ const make = Effect.gen(function* () {
           x: chat.x,
           y: chat.y,
           // R15: the chat's starting message becomes the Box's prompt, and its model and location
-          // are the chat's.
+          // are the chat's. R7: so is its access, which a run of the Box starts the next chat with.
           prompt: read.prompt,
-          skill: null,
           location: read.location,
           model: read.model,
+          runtimeMode: read.runtimeMode,
           threadId: chat.threadId,
           subCanvasId: chat.subCanvasId ?? null,
         });

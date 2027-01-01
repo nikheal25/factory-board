@@ -2,6 +2,7 @@ import { type BoardArea, stepArea } from "@t3tools/client-runtime/board/canvas";
 import { flipLineOperations, lineRoute, stepName } from "@t3tools/client-runtime/board/lines";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { BoardBox, BoardLine, BoardStep } from "@t3tools/contracts/board";
+import { isBoardBox } from "@t3tools/shared/board";
 import { useGT } from "gt-react";
 import { XIcon } from "lucide-react";
 import { memo } from "react";
@@ -44,7 +45,10 @@ export const BoardLineNode = memo(function BoardLineNode(props: {
       ? movedBy(stepArea(step), move.dx, move.dy)
       : stepArea(step);
   const route = lineRoute(offset(from), offset(to), back);
-  const ends = { from: stepName(from), to: stepName(to) };
+  // A Start has no words of its own to be named by.
+  const nameOf = (step: BoardBox | BoardStep) =>
+    !isBoardBox(step) && step.kind === "start" ? gt`Start` : stepName(step);
+  const ends = { from: nameOf(from), to: nameOf(to) };
   const description = back
     ? gt`Line back from ${{ from: ends.from }} to ${{ to: ends.to }}: the OUTPUT goes into that Box's same chat.`
     : gt`Line from ${{ from: ends.from }} to ${{ to: ends.to }}: it carries the OUTPUT.`;
@@ -74,36 +78,40 @@ export const BoardLineNode = memo(function BoardLineNode(props: {
           <title>{description}</title>
         </path>
       </svg>
+      {/* Only its buttons take the pointer, so a short Line under it can still be clicked. */}
       <div
-        className="absolute flex -translate-x-1/2 -translate-y-1/2 items-center gap-1"
+        className="pointer-events-none absolute flex -translate-x-1/2 -translate-y-1/2 items-center gap-1"
         data-board-item=""
         style={{ left: route.middle.x, top: route.middle.y }}
       >
         {line.branch === undefined ? null : (
-          <Button
-            aria-label={
-              line.branch === "yes"
-                ? gt`Line for yes. Switch to no.`
-                : gt`Line for no. Switch to yes.`
-            }
-            disabled={!canEdit}
-            size="xs-pill"
-            variant="outline"
-            onClick={() => {
-              const board = readShownBoard(environmentId);
-              if (board !== null) void apply(flipLineOperations(board, line.id));
-            }}
-          >
-            {line.branch === "yes" ? gt`yes` : gt`no`}
-          </Button>
+          // The outline button is see-through in the dark theme, so the Line would show in its words.
+          <span className="pointer-events-auto flex rounded-full bg-background">
+            <Button
+              aria-label={
+                line.branch === "yes"
+                  ? gt`Line for yes. Switch to no.`
+                  : gt`Line for no. Switch to yes.`
+              }
+              disabled={!canEdit}
+              size="xs-pill"
+              variant="outline"
+              onClick={() => {
+                const board = readShownBoard(environmentId);
+                if (board !== null) void apply(flipLineOperations(board, line.id));
+              }}
+            >
+              {line.branch === "yes" ? gt`yes` : gt`no`}
+            </Button>
+          </span>
         )}
         {canEdit ? (
           <span
             className={cn(
               "focus-within:opacity-100",
               selected
-                ? "opacity-100"
-                : "pointer-events-none opacity-0 focus-within:pointer-events-auto",
+                ? "pointer-events-auto opacity-100"
+                : "opacity-0 focus-within:pointer-events-auto",
             )}
           >
             <Button

@@ -1,3 +1,4 @@
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type {
   Board,
   BoardBox,
@@ -33,7 +34,7 @@ export const INITIAL_BOARD_VIEWPORT: BoardViewport = { x: 0, y: 0, zoom: 1 };
 
 /**
  * A Box is drawn at one size, the design's, so a drop "inside a Sub-canvas" has one meaning for
- * every client. Size is not a Box property (R4: a prompt, a skill, a location and a model).
+ * every client. Size is not a Box property (R4: a prompt, a location and a model).
  */
 export const BOARD_BOX_SIZE = { width: 300, height: 176 } as const;
 
@@ -214,24 +215,90 @@ const placeOperation = (
     ? { type: "box.update", id: step.id, ...change }
     : { type: "step.update", id: step.id, ...change };
 
+// The design's gaps (R24): how near two things may come before one covers the other.
+const COVER_GAP = { subCanvases: 10, subCanvasAndStep: 8, steps: 6 } as const;
+// The design's room between a step and the edges of the Sub-canvas it is part of.
+const INSIDE_SUB_CANVAS = { side: 12, top: 56, bottom: 12 } as const;
+
+function near(a: BoardArea, b: BoardArea, gap: number): boolean {
+  return (
+    a.x < b.x + b.width + gap &&
+    a.x + a.width + gap > b.x &&
+    a.y < b.y + b.height + gap &&
+    a.y + a.height + gap > b.y
+  );
+}
+
+const between = (value: number, least: number, most: number) =>
+  Math.max(least, Math.min(most, value));
+
 /**
- * The operations that move a Box or other step by a distance. Where it is dropped decides which
- * Sub-canvas it is part of, and that is sent only when it changed.
+ * The operations that move a step by a distance; where it rests decides its Sub-canvas. `dropped`
+ * is a drop with the pointer, which the design settles (R24): it rests inside the Sub-canvas its
+ * centre is on, and the result is null when it would newly lie on a step or partly on a
+ * Sub-canvas. A move with the keys is not settled, so a step can be walked past things.
  */
 export function moveStepOperations(
   board: Pick<Board, "subCanvases" | "boxes" | "steps">,
   id: BoardStepId,
   dx: number,
   dy: number,
-): ReadonlyArray<BoardEditOperation> {
+  dropped: boolean,
+): ReadonlyArray<BoardEditOperation> | null {
   const step = boardStep(board, id);
   if (step === undefined || (dx === 0 && dy === 0)) return [];
-  const moved = { x: step.x + dx, y: step.y + dy };
-  const subCanvasId =
-    subCanvasUnder(board.subCanvases, { ...moved, ...stepSize(step) })?.id ?? null;
+  const size = stepSize(step);
+  const asked = { x: step.x + dx, y: step.y + dy };
+  const into = subCanvasUnder(board.subCanvases, { ...asked, ...size });
+  const { side, top, bottom } = INSIDE_SUB_CANVAS;
+  const moved =
+    into === null || !dropped
+      ? asked
+      : {
+          x: between(asked.x, into.x + side, into.x + into.width - size.width - side),
+          y: between(asked.y, into.y + top, into.y + into.height - size.height - bottom),
+        };
+  if (dropped) {
+    const was = stepArea(step);
+    const area = { ...moved, ...size };
+    // What the step wrongly lay on before is not in the way of moving it.
+    const on = (other: BoardArea) => near(area, other, COVER_GAP.steps);
+    const wasOn = (other: BoardArea) => near(was, other, COVER_GAP.steps);
+    const onASubCanvas =
+      into === null &&
+      board.subCanvases.some(
+        (other) => on(other) && (other.id === step.subCanvasId || !wasOn(other)),
+      );
+    const onAStep = boardSteps(board).some(
+      (other) => other.id !== id && on(stepArea(other)) && !wasOn(stepArea(other)),
+    );
+    if (onASubCanvas || onAStep) return null;
+  }
+  const subCanvasId = into?.id ?? null;
   return [
     placeOperation(step, subCanvasId === step.subCanvasId ? moved : { ...moved, subCanvasId }),
   ];
+}
+
+/**
+ * R24: whether a Sub-canvas that is dropped or resized to `area` would newly cover another
+ * Sub-canvas, or a step that is not part of it. The design refuses such a drop and puts it back.
+ * What it covered before is not in its way.
+ */
+export function subCanvasCovers(
+  board: Pick<Board, "subCanvases" | "boxes" | "steps">,
+  id: BoardSubCanvasId,
+  area: BoardArea,
+): boolean {
+  const was = board.subCanvases.find((candidate) => candidate.id === id);
+  const newlyOver = (other: BoardArea, gap: number) =>
+    near(area, other, gap) && !(was !== undefined && near(was, other, gap));
+  return (
+    board.subCanvases.some((other) => other.id !== id && newlyOver(other, COVER_GAP.subCanvases)) ||
+    boardSteps(board).some(
+      (step) => step.subCanvasId !== id && newlyOver(stepArea(step), COVER_GAP.subCanvasAndStep),
+    )
+  );
 }
 
 /** The Boxes and other steps that are part of a Sub-canvas. */
@@ -240,6 +307,21 @@ export function stepsOfSubCanvas(
   id: BoardSubCanvasId,
 ): ReadonlyArray<BoardBox | BoardStep> {
   return boardSteps(board).filter((step) => step.subCanvasId === id);
+}
+
+/**
+ * Where a Sub-canvas is: the locations of its Boxes, each once, in the order of its Boxes. A
+ * location is stored with each Box (R4), so a Sub-canvas has as many as its Boxes have.
+ */
+export function subCanvasLocations(
+  board: Pick<Board, "boxes">,
+  id: BoardSubCanvasId,
+): ReadonlyArray<ProjectId> {
+  const locations = new Set<ProjectId>();
+  for (const box of board.boxes) {
+    if (box.subCanvasId === id && box.location !== null) locations.add(box.location);
+  }
+  return [...locations];
 }
 
 /**
@@ -309,18 +391,43 @@ export function fitViewport(
   };
 }
 
+// The design's resize: the smallest a Sub-canvas is dragged to, and the room it keeps past its steps.
+const SUB_CANVAS_MIN_SIZE = { width: 620, height: 200 } as const;
+const SUB_CANVAS_ROOM = { right: 16, bottom: 14 } as const;
+
 /**
- * A Sub-canvas's size after a drag of its corner. It stays an area, so neither side reaches zero;
- * no other size is refused (R22).
+ * The smallest size a Sub-canvas is resized to, as in the design (R24): 620 by 200, and never
+ * so small that one of its steps is left outside it.
  */
+export function subCanvasMinSize(
+  board: Pick<Board, "subCanvases" | "boxes" | "steps">,
+  id: BoardSubCanvasId,
+): { readonly width: number; readonly height: number } {
+  const subCanvas = board.subCanvases.find((candidate) => candidate.id === id);
+  if (subCanvas === undefined) return SUB_CANVAS_MIN_SIZE;
+  const areas = stepsOfSubCanvas(board, id).map(stepArea);
+  return {
+    width: Math.max(
+      SUB_CANVAS_MIN_SIZE.width,
+      ...areas.map((area) => area.x + area.width + SUB_CANVAS_ROOM.right - subCanvas.x),
+    ),
+    height: Math.max(
+      SUB_CANVAS_MIN_SIZE.height,
+      ...areas.map((area) => area.y + area.height + SUB_CANVAS_ROOM.bottom - subCanvas.y),
+    ),
+  };
+}
+
+/** A Sub-canvas's size after a drag of its corner: never smaller than `min` (`subCanvasMinSize`). */
 export function resizedSubCanvas(
   subCanvas: Pick<BoardSubCanvas, "width" | "height">,
   dx: number,
   dy: number,
+  min: { readonly width: number; readonly height: number },
 ): { readonly width: number; readonly height: number } {
   return {
-    width: Math.max(1, subCanvas.width + dx),
-    height: Math.max(1, subCanvas.height + dy),
+    width: Math.max(min.width, subCanvas.width + dx),
+    height: Math.max(min.height, subCanvas.height + dy),
   };
 }
 
@@ -426,6 +533,32 @@ export function freePlaceInSubCanvas(
     y: subCanvas.y + height - size.height - PLACE_GAP,
     height,
   };
+}
+
+/**
+ * The operations that make a Sub-canvas taller, as the design's `grow` does: every Sub-canvas
+ * that begins below its bottom edge moves down by as much, with its steps, and so does every
+ * loose step below, so nothing is covered. Empty when `height` is the height it has.
+ */
+export function growSubCanvasOperations(
+  board: Pick<Board, "subCanvases" | "boxes" | "steps">,
+  id: BoardSubCanvasId,
+  height: number,
+): ReadonlyArray<BoardEditOperation> {
+  const subCanvas = board.subCanvases.find((candidate) => candidate.id === id);
+  if (subCanvas === undefined || height === subCanvas.height) return [];
+  const bottom = subCanvas.y + subCanvas.height;
+  const by = height - subCanvas.height;
+  const below = board.subCanvases.filter(
+    (candidate) => candidate.id !== id && candidate.y >= bottom - 1,
+  );
+  return [
+    { type: "subCanvas.update", id, height },
+    ...below.flatMap((candidate) => moveSubCanvasOperations(board, candidate.id, 0, by)),
+    ...boardSteps(board)
+      .filter((step) => step.subCanvasId === null && step.y >= bottom - 1)
+      .map((step) => placeOperation(step, { x: step.x, y: step.y + by })),
+  ];
 }
 
 /** A rectangle of the Board, in Board coordinates. */

@@ -136,7 +136,6 @@ const make = Effect.gen(function* () {
           id: box.id,
           threadId,
           prompt: box.prompt,
-          skill: box.skill,
           location,
           model,
         },
@@ -154,10 +153,11 @@ const make = Effect.gen(function* () {
         title: firstLineTitle(text) ?? text,
         generateTitle: true,
         modelSelection: model,
-        runtimeMode: defaults.defaultRuntimeMode,
+        runtimeMode: box.runtimeMode ?? defaults.defaultRuntimeMode,
         interactionMode: "default",
         // R5: T3 Code starts the thread ungrouped while its Thread groups setting is off.
-        group: BOARD_THREAD_GROUP,
+        // R30: a chat a run starts is in that run's group.
+        group: box.run ?? BOARD_THREAD_GROUP,
         workspaceStrategy: { type: "root" },
         initialMessage: {
           messageId,
@@ -305,8 +305,9 @@ const make = Effect.gen(function* () {
     (effect) => effect.pipe(Effect.ignoreCause),
   );
 
-  // R12: when the owner answers, the OUTPUT goes on. A question that ended any other way is not
-  // a Human approval, so its OUTPUT stays where it is, with what T3 Code says happened.
+  // R12: when the owner approves, the OUTPUT goes on, and when he answers No it stops here. A
+  // question that ended any other way is no answer of his, so its OUTPUT stays where it is, with
+  // what T3 Code says happened.
   const awaitAnswer = Effect.fn("BoardFlow.awaitAnswer")(
     function* (delivery: BoardDelivery) {
       const { workflowRunId } = delivery;
@@ -314,9 +315,11 @@ const make = Effect.gen(function* () {
       const answer = yield* t3.answered(workflowRunId);
       asked.delete(delivery.id);
       yield* apply([
-        answer.approved
+        answer.answer === "approved"
           ? { type: "humanApproval.approve", id: delivery.id }
-          : { type: "delivery.fail", id: delivery.id, reason: answer.reason },
+          : answer.answer === "no"
+            ? { type: "humanApproval.no", id: delivery.id }
+            : { type: "delivery.fail", id: delivery.id, reason: answer.reason },
       ]);
     },
     (effect) => effect.pipe(Effect.ignoreCause),
@@ -325,8 +328,8 @@ const make = Effect.gen(function* () {
   const pump = Effect.fn("BoardFlow.pump")(
     function* () {
       const board = yield* boards.read;
-      // R12: a question whose Human approval was removed while it waited is taken back from
-      // T3 Code, so the owner is not asked for something the Board no longer holds.
+      // R12: a question whose Human approval was removed, or reached by a new run, while it
+      // waited is taken back from T3 Code, so the owner is not asked for what the Board dropped.
       for (const [id, workflowRunId] of asked) {
         if (board.deliveries.some((delivery) => delivery.id === id)) continue;
         asked.delete(id);

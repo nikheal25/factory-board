@@ -1,3 +1,4 @@
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   type BoardBox,
   BoardBoxId,
@@ -16,11 +17,13 @@ import {
   fitViewport,
   freeArea,
   freePlaceInSubCanvas,
+  growSubCanvasOperations,
   freePosition,
   panToShow,
   INITIAL_BOARD_VIEWPORT,
   moveStepOperations,
   moveSubCanvasOperations,
+  subCanvasCovers,
   panViewport,
   resizedSubCanvas,
   screenToBoard,
@@ -28,6 +31,8 @@ import {
   stepAt,
   stepSize,
   subCanvasAt,
+  subCanvasLocations,
+  subCanvasMinSize,
   subCanvasUnder,
   wheelViewport,
   zoomViewport,
@@ -58,7 +63,6 @@ const box = (id: string, x: number, y: number): BoardBox => ({
   x,
   y,
   prompt: "",
-  skill: null,
   location: null,
   model: null,
   threadId: null,
@@ -152,22 +156,131 @@ describe("Boxes and Sub-canvases", () => {
   });
 
   it("a step dragged into a Sub-canvas is stored as part of it, and one dragged out is not", () => {
+    const ci = { ...subCanvas("ci", 0, 0), width: 1000, height: 600 };
+    const board = {
+      subCanvases: [ci],
+      boxes: [box("loose", 1200, 100), { ...box("member", 20, 60), subCanvasId: ci.id }],
+      steps: [check("check", 1200, 300)],
+    };
+
+    expect(moveStepOperations(board, BoardStepId.make("loose"), -840, 0, true)).toEqual([
+      { type: "box.update", id: "loose", x: 360, y: 100, subCanvasId: "ci" },
+    ]);
+    expect(moveStepOperations(board, BoardStepId.make("member"), 1180, 400, true)).toEqual([
+      { type: "box.update", id: "member", x: 1200, y: 460, subCanvasId: null },
+    ]);
+    expect(moveStepOperations(board, BoardStepId.make("check"), -800, 0, true)).toEqual([
+      { type: "step.update", id: "check", x: 400, y: 300, subCanvasId: "ci" },
+    ]);
+  });
+
+  it("R24: a step dropped with its centre on a Sub-canvas comes to rest inside it", () => {
+    const ci = subCanvas("ci", 0, 0);
+    const board = { subCanvases: [ci], boxes: [box("loose", 900, 100)], steps: [] };
+
+    // Dropped over the Sub-canvas's top left corner, half outside it.
+    expect(moveStepOperations(board, BoardStepId.make("loose"), -960, -150, true)).toEqual([
+      { type: "box.update", id: "loose", x: 12, y: 56, subCanvasId: "ci" },
+    ]);
+  });
+
+  it("R24: a step is not dropped on another step, or partly on a Sub-canvas", () => {
     const ci = subCanvas("ci", 0, 0);
     const board = {
       subCanvases: [ci],
-      boxes: [box("loose", 900, 100), { ...box("member", 100, 100), subCanvasId: ci.id }],
-      steps: [check("check", 900, 300)],
+      boxes: [box("loose", 900, 100), box("other", 900, 400)],
+      steps: [],
     };
 
-    expect(moveStepOperations(board, BoardStepId.make("loose"), -800, 0)).toEqual([
-      { type: "box.update", id: "loose", x: 100, y: 100, subCanvasId: "ci" },
+    // Onto the other Box, and within the design's gap of it.
+    expect(moveStepOperations(board, BoardStepId.make("loose"), 0, 200, true)).toBeNull();
+    expect(moveStepOperations(board, BoardStepId.make("loose"), 0, 120, true)).toBeNull();
+    // Its corner on the Sub-canvas, its centre outside it.
+    expect(moveStepOperations(board, BoardStepId.make("loose"), -310, 0, true)).toBeNull();
+    expect(moveStepOperations(board, BoardStepId.make("loose"), 400, 0, true)).toEqual([
+      { type: "box.update", id: "loose", x: 1300, y: 100 },
     ]);
-    expect(moveStepOperations(board, BoardStepId.make("member"), 800, 0)).toEqual([
-      { type: "box.update", id: "member", x: 900, y: 100, subCanvasId: null },
+  });
+
+  it("R24: a step is not dropped half out of the Sub-canvas it is part of", () => {
+    const ci = subCanvas("ci", 0, 0);
+    const board = {
+      subCanvases: [ci],
+      boxes: [{ ...box("member", 100, 60), subCanvasId: ci.id }],
+      steps: [],
+    };
+
+    // Its centre is outside and its left part still on the Sub-canvas.
+    expect(moveStepOperations(board, BoardStepId.make("member"), 400, 0, true)).toBeNull();
+    expect(moveStepOperations(board, BoardStepId.make("member"), 700, 0, true)).toEqual([
+      { type: "box.update", id: "member", x: 800, y: 60, subCanvasId: null },
     ]);
-    expect(moveStepOperations(board, BoardStepId.make("check"), -800, 0)).toEqual([
-      { type: "step.update", id: "check", x: 100, y: 300, subCanvasId: "ci" },
+  });
+
+  it("R24: what a step already lies on is not in the way of moving it", () => {
+    const ci = subCanvas("ci", 0, 0);
+    const board = {
+      subCanvases: [ci],
+      // Two Boxes one over the other, as a Board from before the rule can hold them.
+      boxes: [box("under", 900, 100), box("over", 932, 132)],
+      steps: [],
+    };
+
+    expect(moveStepOperations(board, BoardStepId.make("over"), 16, 0, true)).toEqual([
+      { type: "box.update", id: "over", x: 948, y: 132 },
     ]);
+  });
+
+  it("a step moved with the keys is not settled, so it can leave its Sub-canvas and pass things", () => {
+    const ci = subCanvas("ci", 0, 0);
+    const board = {
+      subCanvases: [ci],
+      boxes: [{ ...box("member", 288, 60), subCanvasId: ci.id }, box("loose", 900, 100)],
+      steps: [],
+    };
+
+    // At the edge a drop is brought back inside, and the keys go on.
+    expect(moveStepOperations(board, BoardStepId.make("member"), 16, 0, true)).toEqual([
+      { type: "box.update", id: "member", x: 288, y: 60 },
+    ]);
+    expect(moveStepOperations(board, BoardStepId.make("member"), 16, 0, false)).toEqual([
+      { type: "box.update", id: "member", x: 304, y: 60 },
+    ]);
+    expect(moveStepOperations(board, BoardStepId.make("member"), 176, 0, false)).toEqual([
+      { type: "box.update", id: "member", x: 464, y: 60, subCanvasId: null },
+    ]);
+    // Partly on the Sub-canvas, which a drop is refused.
+    expect(moveStepOperations(board, BoardStepId.make("loose"), -320, 0, false)).toEqual([
+      { type: "box.update", id: "loose", x: 580, y: 100 },
+    ]);
+  });
+
+  it("R24: a Sub-canvas is not put over another Sub-canvas, or over a step that is not part of it", () => {
+    const ci = subCanvas("ci", 0, 0);
+    const docs = subCanvas("docs", 800, 0);
+    const board = {
+      subCanvases: [ci, docs],
+      boxes: [{ ...box("member", 20, 60), subCanvasId: ci.id }, box("loose", 0, 600)],
+      steps: [],
+    };
+    const movedBy = (dx: number, dy: number) =>
+      subCanvasCovers(board, ci.id, { ...ci, x: ci.x + dx, y: ci.y + dy });
+
+    expect(movedBy(0, -300)).toBe(false);
+    expect(movedBy(200, 0)).toBe(true);
+    // Its own steps go with it, so they are never in its way.
+    expect(movedBy(0, 200)).toBe(true);
+    expect(subCanvasCovers(board, ci.id, { ...ci, width: ci.width + 200 })).toBe(true);
+    expect(subCanvasCovers(board, ci.id, { ...ci, width: ci.width + 40 })).toBe(false);
+  });
+
+  it("R24: what a Sub-canvas already covers is not in the way of moving or resizing it", () => {
+    const ci = subCanvas("ci", 0, 0);
+    // A Box that lies on the Sub-canvas without being part of it.
+    const board = { subCanvases: [ci], boxes: [box("over", 500, 100)], steps: [] };
+
+    expect(subCanvasCovers(board, ci.id, { ...ci, width: ci.width - 40 })).toBe(false);
+    expect(subCanvasCovers(board, ci.id, { ...ci, x: ci.x + 16 })).toBe(false);
   });
 
   it("a step moved without leaving its Sub-canvas only changes place", () => {
@@ -178,10 +291,10 @@ describe("Boxes and Sub-canvases", () => {
       steps: [],
     };
 
-    expect(moveStepOperations(board, BoardStepId.make("member"), 16, 0)).toEqual([
+    expect(moveStepOperations(board, BoardStepId.make("member"), 16, 0, true)).toEqual([
       { type: "box.update", id: "member", x: 116, y: 100 },
     ]);
-    expect(moveStepOperations(board, BoardStepId.make("member"), 0, 0)).toEqual([]);
+    expect(moveStepOperations(board, BoardStepId.make("member"), 0, 0, true)).toEqual([]);
   });
 
   it("each kind of step is drawn at the design's size", () => {
@@ -239,15 +352,25 @@ describe("Boxes and Sub-canvases", () => {
     expect(moveSubCanvasOperations(board, BoardSubCanvasId.make("ci"), 0, 0)).toEqual([]);
   });
 
-  it("R3: a Sub-canvas cannot be resized to nothing", () => {
-    expect(resizedSubCanvas({ width: 600, height: 400 }, 40, -30)).toEqual({
-      width: 640,
+  it("R24: a Sub-canvas is resized no smaller than the design allows, and never off its steps", () => {
+    const ci = subCanvas("ci", 100, 100);
+    const empty = { subCanvases: [ci], boxes: [], steps: [] };
+    const filled = {
+      ...empty,
+      boxes: [{ ...box("build", 500, 300), subCanvasId: ci.id }],
+    };
+
+    expect(subCanvasMinSize(empty, ci.id)).toEqual({ width: 620, height: 200 });
+    expect(subCanvasMinSize(filled, ci.id)).toEqual({
+      width: 500 + BOARD_BOX_SIZE.width + 16 - 100,
+      height: 300 + BOARD_BOX_SIZE.height + 14 - 100,
+    });
+    const min = subCanvasMinSize(empty, ci.id);
+    expect(resizedSubCanvas({ width: 700, height: 400 }, 40, -30, min)).toEqual({
+      width: 740,
       height: 370,
     });
-    expect(resizedSubCanvas({ width: 600, height: 400 }, -5000, -5000)).toEqual({
-      width: 1,
-      height: 1,
-    });
+    expect(resizedSubCanvas({ width: 700, height: 400 }, -5000, -5000, min)).toEqual(min);
   });
 
   it("R15: a chat dropped at a point becomes a Box centred on that point", () => {
@@ -328,6 +451,46 @@ describe("adding a step to a Sub-canvas", () => {
     expect(place.height).toBeGreaterThan(ci.height);
     expect(place.y + size.height).toBeLessThan(ci.y + place.height);
     expect(place.y).toBeGreaterThanOrEqual(ci.y + ci.height);
+  });
+
+  it("a Sub-canvas is where its Boxes are: each location once, and none for a Box without one", () => {
+    const at = (id: string, location: string | null, subCanvasId = ci.id) => ({
+      ...box(id, 0, 0),
+      subCanvasId,
+      location: location === null ? null : ProjectId.make(location),
+    });
+    const boxes = [
+      at("one", "board"),
+      at("two", "gamma"),
+      at("three", "board"),
+      at("four", null),
+      { ...at("elsewhere", "other"), subCanvasId: null },
+    ];
+
+    expect(subCanvasLocations({ boxes }, ci.id)).toEqual(["board", "gamma"]);
+  });
+
+  it("a Sub-canvas that grows moves what is below it down, and nothing else", () => {
+    const below = subCanvas("below", 100, 500);
+    const beside = subCanvas("beside", 800, 100);
+    const board = {
+      subCanvases: [ci, below, beside],
+      boxes: [
+        { ...box("in-below", 120, 560), subCanvasId: below.id },
+        { ...box("in-beside", 820, 160), subCanvasId: beside.id },
+        box("loose-below", 100, 1000),
+        box("loose-above", 100, 0),
+      ],
+      steps: [],
+    };
+
+    expect(growSubCanvasOperations(board, ci.id, 500)).toEqual([
+      { type: "subCanvas.update", id: "ci", height: 500 },
+      { type: "subCanvas.update", id: "below", x: 100, y: 600 },
+      { type: "box.update", id: "in-below", x: 120, y: 660 },
+      { type: "box.update", id: "loose-below", x: 100, y: 1100 },
+    ]);
+    expect(growSubCanvasOperations(board, ci.id, ci.height)).toEqual([]);
   });
 });
 
