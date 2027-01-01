@@ -15,7 +15,9 @@ operations the web client sends, so the owner sees every change at once.
   it on. No stops it there.
 - A **Start** is a step with no Line into it. Running it starts the steps after it.
 - A **Sub-canvas** is a named group of steps that get one thing done. A step is part of
-  it through `subCanvasId`.
+  it through `subCanvasId`. Its project (`location`) is the one the owner picks in its
+  header. A Sub-canvas stored before a project was picked for it has no `location`: it
+  is in the projects of its Boxes. It has a history of its runs (`runs`).
 
 ## Commands
 
@@ -25,7 +27,7 @@ home; a dev server started here with `--home-dir .t3` uses `--base-dir .t3`.
 
 ```sh
 t3 board show                 # the whole Board as JSON
-t3 board locations            # the projects: a Box's `location` is one of these ids
+t3 board locations            # the projects: a `location` is one of these ids
 t3 board apply '<JSON list>'  # change the Board; prints { applied, revision }
 ```
 
@@ -57,7 +59,8 @@ purple, fuchsia, pink, rose.
       "y": 0,
       "width": 1200,
       "height": 400,
-      "colour": "blue"
+      "colour": "blue",
+      "location": "<project id>"
     }
   },
   {
@@ -114,7 +117,11 @@ purple, fuchsia, pink, rose.
 
 The others:
 
-- `subCanvas.update` `{ id, name?, x?, y?, width?, height?, colour? }`.
+- `subCanvas.update` `{ id, name?, x?, y?, width?, height?, colour?, location? }`.
+  `location` is the project of the Sub-canvas, which the owner picks in the dropdown in
+  its header. Setting it puts every Box of the Sub-canvas in that project too, also a
+  Box that has its chat: it starts its next chat there. Only a Box whose start is being
+  asked of T3 Code at that moment keeps its own. There is no operation that clears it.
 - `subCanvas.remove` `{ id }` removes the Sub-canvas and every step that is part of it,
   with their Lines. The chats of its Boxes stay in T3 Code. Nothing undoes it.
 - `box.update` `{ id, x?, y?, subCanvasId?, prompt?, location?, model?, runtimeMode? }`, `box.remove` `{ id }`.
@@ -136,12 +143,26 @@ The others:
   run's `at`; do not send them. The owner sees the groups in the left-hand list only
   while Settings → Labs → Thread groups is on, which it is not by default. While it is
   off, T3 Code starts the chats in no group.
-- A chat a Box lets go of stays in T3 Code, in the group it was started in.
+- A chat a Box lets go of stays in T3 Code, in the group it was started in, and it
+  stays on the Board in `runs` (see "Reading what happened"). It goes on working, and
+  the Sub-canvas's header goes on showing it as working. Its OUTPUT goes nowhere: only
+  the chat a Box has now sends its OUTPUT along the Lines, so an earlier run stops at
+  the Boxes a later run took over. A Box that is part of no Sub-canvas has no history:
+  the chat it lets go of is then only in T3 Code, unless the run the Box was of has an
+  entry in `runs`.
 
 ## Rules the Board applies
 
 - A Box needs `prompt`, `location` and `model` to start. While it has its chat
-  (`threadId`), only its place and its Sub-canvas change.
+  (`threadId`), `box.update` changes only its place and its Sub-canvas.
+- A Box starts its chat in its own `location`. `box.add` with `"location": null` takes
+  the project of its Sub-canvas: the Sub-canvas's own `location`, else the one project
+  its Boxes are in. The header of a Sub-canvas names the Sub-canvas's own project and
+  the projects its Boxes are in. When they are not all the same one, set it with
+  `subCanvas.update`, which puts every Box there.
+- `subCanvas.add` takes `location` or leaves it out. A Sub-canvas file has no project:
+  after an import, or "Use at another location" which makes a copy, set it with
+  `subCanvas.update`.
 - `runtimeMode` is the access the Box's chat starts with: `approval-required`,
   `auto-accept-edits`, `auto` or `full-access`, as T3 Code names them. Leave it out
   for the location's default.
@@ -179,11 +200,23 @@ Sub-canvas where `t3 board show` shows free space.
 answer and reason, each Human approval's `approved` or `no`, and `deliveries`: the OUTPUTs still
 on their way to a step (`to`), with `failed` saying why one could not be delivered.
 
+It also gives `runs`: the history of every Sub-canvas, in the order the runs started.
+A Board that had runs before the history was kept has, for those, only the run each
+Box was last reached by, in the order of the Boxes. One run is one entry, and one chat
+is in one entry: `{ group, subCanvasId, chats }`. `group` is the run's T3 Code thread group
+(`id`, `name`), `subCanvasId` the Sub-canvas that was run, and `chats` every chat the
+run started, each as `{ boxId, threadId }`, also the chats the Boxes have since let go
+of. An entry whose `group.id` is `factory-board` holds the chats no run started, which
+a run then made their Box let go of. The server writes `runs`; no operation changes it
+other than by running, and removing a Sub-canvas removes its entries. The owner reads
+the same list under "History" in the Sub-canvas's header, with no T3 Code setting on.
+
 - A Check's `last.answer` is `yes`, `no` or `failed`. A reply whose first line is not
   just yes or no is `failed`, and a failed Check sends the OUTPUT nowhere.
 - A Human approval is waiting when a delivery to it has a `workflowRunId` and no
   `failed`. `no: true` means the owner answered No and the OUTPUT went no further.
   A delivery to it with `failed` could not be asked. `approved: false` without `no`
   and with no delivery to it means no OUTPUT has reached it.
-- The Board does not say whether a Box's chat is working. Read the chat and its state
-  with `t3 thread show <threadId>`.
+- The Board does not say whether a chat is working. Read a chat and its state with
+  `t3 thread show <threadId>`. A run is working while one of the chats in its entry is
+  working, or a delivery with that `run` has no `failed` and no `workflowRunId`.

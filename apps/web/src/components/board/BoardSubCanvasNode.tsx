@@ -32,7 +32,9 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { subCanvasColourClass } from "./boardColours";
 import { subCanvasGesture, useBoardStore } from "./boardStore";
+import { BoardSubCanvasHistory } from "./BoardSubCanvasHistory";
 import { BoardSubCanvasLocation } from "./BoardSubCanvasLocation";
+import { BoardSubCanvasProject } from "./BoardSubCanvasProject";
 import { readShownBoard, useApplyBoard } from "./useBoard";
 import { useRemoveSubCanvas } from "./useBoardChats";
 import { BOARD_CONTROL_PROPS, useBoardPointerDrag } from "./useBoardPointerDrag";
@@ -102,7 +104,7 @@ export const BoardSubCanvasNode = memo(function BoardSubCanvasNode(props: {
   readonly canEdit: boolean;
   /** Opens the panel to write a Box of this Sub-canvas. Keep its identity stable. */
   readonly onAddBox: (id: BoardSubCanvasId) => void;
-  /** Opens the dialog that uses this Sub-canvas at another location. Keep its identity stable. */
+  /** Places a copy of this Sub-canvas to use at another location. Keep its identity stable. */
   readonly onUseElsewhere: (id: BoardSubCanvasId) => void;
 }) {
   const { environmentId, subCanvas, canEdit } = props;
@@ -251,7 +253,14 @@ export const BoardSubCanvasNode = memo(function BoardSubCanvasNode(props: {
             }}
           />
         </div>
-        <BoardSubCanvasLocation environmentId={environmentId} subCanvasId={subCanvas.id} />
+        {/* R32: T3 Code's own project dropdown. A connection that cannot change the Board reads
+            the project as a label. */}
+        {canEdit ? (
+          <BoardSubCanvasProject environmentId={environmentId} subCanvasId={subCanvas.id} />
+        ) : (
+          <BoardSubCanvasLocation environmentId={environmentId} subCanvasId={subCanvas.id} />
+        )}
+        <BoardSubCanvasHistory environmentId={environmentId} subCanvasId={subCanvas.id} />
         {canEdit ? (
           <div className="flex shrink-0 items-center gap-1" {...BOARD_CONTROL_PROPS}>
             <SharedTooltipTrigger

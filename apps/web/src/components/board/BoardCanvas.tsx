@@ -24,7 +24,7 @@ import {
 } from "@t3tools/client-runtime/board/canvas";
 import { editBoxRequest } from "@t3tools/client-runtime/board/box";
 import { linesBack, stepDeliveries } from "@t3tools/client-runtime/board/lines";
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type Board,
   type BoardBox,
@@ -53,14 +53,13 @@ import { toastManager } from "../ui/toast";
 import { BoardAddChatDialog } from "./BoardAddChatDialog";
 import { BoardBoxNode } from "./BoardBoxNode";
 import { BoardLineBeingDrawn, BoardLineNode } from "./BoardLines";
-import { BoardLocationDialog } from "./BoardLocationDialog";
 import { BoardStepDialog, type BoardStepDialogRequest } from "./BoardStepDialog";
 import { BoardCheckNode, BoardHumanApprovalNode, BoardStartNode } from "./BoardStepNode";
 import { selectBoardViewport, useBoardStore } from "./boardStore";
 import { BoardSubCanvasNode } from "./BoardSubCanvasNode";
 import { readShownBoard, useApplyBoard } from "./useBoard";
 import { useAddChatsToBoard } from "./useBoardChats";
-import { useOpenBoxDraft } from "./useBoxDraft";
+import { readBoardHomeProject, useOpenBoxDraft } from "./useBoxDraft";
 
 // Board units between a Sub-canvas and the copy "Use at another location" puts below it.
 const COPY_GAP = 70;
@@ -72,11 +71,6 @@ interface NewStepPlace {
   /** Operations to send ahead of the new step: a Sub-canvas growing to hold it. */
   readonly before: ReadonlyArray<BoardEditOperation>;
 }
-
-/** What the location dialog was opened for (R14). */
-type LocationRequest =
-  | { readonly kind: "use"; readonly subCanvasId: BoardSubCanvasId }
-  | { readonly kind: "import"; readonly file: BoardSubCanvasFile };
 
 // The dot grid repeats at this many Board units at 100% zoom.
 const GRID_UNITS = 24;
@@ -200,7 +194,6 @@ export function BoardCanvas(props: {
   const pan = useRef<{ readonly pointerId: number; x: number; y: number } | null>(null);
   const [stepDialog, setStepDialog] = useState<BoardStepDialogRequest | null>(null);
   const [addingChat, setAddingChat] = useState<NewStepPlace | null>(null);
-  const [locationRequest, setLocationRequest] = useState<LocationRequest | null>(null);
   const setViewport = useBoardStore((state) => state.setViewport);
   const selectLine = useBoardStore((state) => state.selectLine);
   const apply = useApplyBoard(environmentId);
@@ -398,6 +391,8 @@ export function BoardCanvas(props: {
     setViewport(environmentId, (viewport) =>
       panViewport(viewport, (wanted.x - position.x) * viewport.zoom, 0),
     );
+    // R32: its project is the one its first "+ Box" opens on, so the header shows a project at once.
+    const home = readBoardHomeProject(environmentId);
     void apply([
       {
         type: "subCanvas.add",
@@ -407,16 +402,16 @@ export function BoardCanvas(props: {
           ...position,
           ...NEW_SUB_CANVAS_SIZE,
           colour: null,
+          ...(home === null ? {} : { location: home.id }),
         },
       },
     ]);
   };
-  /** R14: puts a Sub-canvas file on the Board at a place, for a location, and shows it. */
-  const placeSubCanvasFile = (
-    file: BoardSubCanvasFile,
-    wanted: BoardPoint,
-    location: ProjectId,
-  ) => {
+  /**
+   * R14: puts a Sub-canvas file on the Board at a place and shows it. R32: it has no project
+   * yet; the owner picks one in its header.
+   */
+  const placeSubCanvasFile = (file: BoardSubCanvasFile, wanted: BoardPoint) => {
     const shown = readShownBoard(environmentId);
     const area = { ...wanted, width: file.width, height: file.height };
     const at = freeArea(area, shown === null ? [] : drawnAreas(shown));
@@ -427,34 +422,34 @@ export function BoardCanvas(props: {
       importSubCanvasOperations(file, {
         subCanvasId: BoardSubCanvasId.make(randomUUID()),
         at,
-        location,
+        location: null,
         newId: randomUUID,
       }),
     );
   };
-  const placeAtLocation = (location: ProjectId) => {
+  // R14: used at another location, a Sub-canvas is a copy of itself, as the design makes it: what
+  // an export of it holds, put below it. R32: the other location is picked in the copy's header.
+  const copyToAnotherLocation = (subCanvasId: BoardSubCanvasId) => {
     const shown = readShownBoard(environmentId);
-    if (locationRequest === null || shown === null) return;
-    if (locationRequest.kind === "import") {
-      const { file } = locationRequest;
-      placeSubCanvasFile(file, positionCentredOn(viewCentre(), file), location);
-      return;
-    }
-    // R14: used at another location, a Sub-canvas is a copy of itself, as the design makes it:
-    // what an export of it holds, put below it with that location.
-    const source = shown.subCanvases.find(
-      (candidate) => candidate.id === locationRequest.subCanvasId,
-    );
-    const file = exportSubCanvas(shown, locationRequest.subCanvasId);
+    const source = shown?.subCanvases.find((candidate) => candidate.id === subCanvasId);
+    const file = shown == null ? null : exportSubCanvas(shown, subCanvasId);
     if (source === undefined || file === null) return;
-    placeSubCanvasFile(file, { x: source.x, y: source.y + source.height + COPY_GAP }, location);
+    placeSubCanvasFile(file, { x: source.x, y: source.y + source.height + COPY_GAP });
+    toastManager.add({
+      type: "info",
+      title: gt`A copy was added below`,
+      description: gt`Choose the project of the copy in its header. Nothing in the copy has run.`,
+    });
   };
-  const askLocationToUseAt = (subCanvasId: BoardSubCanvasId) =>
-    setLocationRequest({ kind: "use", subCanvasId });
   const importFile = async (file: File) => {
     const read = readSubCanvasFile(await file.text());
     if ("file" in read) {
-      setLocationRequest({ kind: "import", file: read.file });
+      placeSubCanvasFile(read.file, positionCentredOn(viewCentre(), read.file));
+      toastManager.add({
+        type: "info",
+        title: gt`The sub-canvas was imported`,
+        description: gt`Choose its project in its header.`,
+      });
       return;
     }
     // R14: a file that cannot be read is refused, and the Board is left as it was.
@@ -674,7 +669,7 @@ export function BoardCanvas(props: {
               environmentId={environmentId}
               subCanvas={subCanvas}
               onAddBox={addBoxTo}
-              onUseElsewhere={askLocationToUseAt}
+              onUseElsewhere={copyToAnotherLocation}
             />
           ))}
           {board.lines.map((line) => {
@@ -743,22 +738,6 @@ export function BoardCanvas(props: {
             void addChats([threadId], addingChat.at, addingChat.subCanvasId);
           }}
           onClose={() => setAddingChat(null)}
-        />
-      )}
-      {locationRequest === null ? null : (
-        <BoardLocationDialog
-          confirmLabel={locationRequest.kind === "use" ? gt`Use here` : gt`Import`}
-          description={
-            locationRequest.kind === "use"
-              ? gt`A copy of this sub-canvas is added below it, with every Box set to this location. Nothing in the copy has run.`
-              : gt`The sub-canvas is added to the Board with every Box set to this location.`
-          }
-          environmentId={environmentId}
-          title={
-            locationRequest.kind === "use" ? gt`Use at another location` : gt`Import sub-canvas`
-          }
-          onChoose={placeAtLocation}
-          onClose={() => setLocationRequest(null)}
         />
       )}
     </div>

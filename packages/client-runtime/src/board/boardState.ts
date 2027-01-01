@@ -1,6 +1,4 @@
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { Board, BoardStreamItem } from "@t3tools/contracts/board";
-import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { applyBoardOperations, EMPTY_BOARD } from "@t3tools/shared/board";
 import * as Stream from "effect/Stream";
@@ -10,9 +8,9 @@ import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {
   createAtomCommandScheduler,
   createEnvironmentRpcCommand,
-  createEnvironmentRpcQueryAtomFamily,
   createEnvironmentRpcSubscriptionAtomFamily,
 } from "../state/runtime.ts";
+import { NO_BOX_CHAT_USAGE, reduceBoxChatUsage } from "./boardBox.logic.ts";
 
 /**
  * Folds what the server sends into the Board a client shows. A snapshot replaces the Board, which
@@ -27,14 +25,10 @@ export function reduceBoardStream(board: Board, item: BoardStreamItem): Board {
 
 /**
  * The Board of each environment: its live state and the commands that change it. Call once per
- * client with that client's atom runtime. `chatActivity` returns an atom that changes whenever
- * the chat does something, which is when its usage numbers are read again.
+ * client with that client's atom runtime.
  */
 export function createBoardEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
-  options: {
-    readonly chatActivity: (environmentId: EnvironmentId, threadId: ThreadId) => Atom.Atom<unknown>;
-  },
 ) {
   const scheduler = createAtomCommandScheduler();
   // The server applies operations in the order they arrive, so a client sends its own in order.
@@ -62,15 +56,22 @@ export function createBoardEnvironmentAtoms<R, E>(
       concurrency: serialPerEnvironment,
     }),
     /**
-     * R13: the provider threads and turns of a Box's chat, which carry its tokens, cost, tool
-     * uses and duration. Only those slices are asked for, and again when the chat does
-     * something, so the numbers move while the chat works and nothing is polled.
+     * R13, R35: the usage of a Box's chat, which carries its tokens, cost, tool uses and
+     * duration. The server sends what T3 Code holds once, then each change as T3 Code reports
+     * it, so the numbers move while the chat works and nothing is read again or polled.
      */
-    chatUsage: createEnvironmentRpcQueryAtomFamily(runtime, {
+    chatUsage: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:board:chat-usage",
-      tag: ORCHESTRATION_V2_WS_METHODS.getThreadProjection,
-      refreshTrigger: ({ environmentId, input }) =>
-        options.chatActivity(environmentId, input.threadId),
+      tag: WS_METHODS.boardSubscribeChatUsage,
+      // As T3 Code's own thread subscription (state/orchestration.ts): nothing is sent for a
+      // Box that is no longer drawn.
+      idleTtlMs: 0,
+      // `scan` emits its seed first; skipping it keeps the numbers empty until the snapshot.
+      transform: (items) =>
+        items.pipe(
+          Stream.scan(() => NO_BOX_CHAT_USAGE, reduceBoxChatUsage),
+          Stream.filter((usage) => usage !== NO_BOX_CHAT_USAGE),
+        ),
     }),
     /** R15: brings existing chats onto the Board, each as a Box. */
     addChats: createEnvironmentRpcCommand(runtime, {

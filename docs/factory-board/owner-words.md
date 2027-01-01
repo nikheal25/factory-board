@@ -247,3 +247,9 @@ Said when he gave the ticket to the new session:
 - "Our app is almost over." "I created a new spec. Implement that. And make a PR."
 - "In the PR have the features as videos rather than words."
 - "Create a new branch first and start. No bs git commands."
+
+Said when the new session asked him the first of the ticket's four questions (what picking another project in the dropdown does, with "CI", "gamma" and "beta" as the example):
+
+- "No question." "What are you doing?" "What are you talking, beta, gamma?"
+
+He gave no answer to any of the four, so none is recorded as his. Each is settled by what T3 Code itself does and, where T3 Code does not say, by the design. One of them departs from the design. Ticket 06 says how each was settled under "Answer", and each stays his to overrule.

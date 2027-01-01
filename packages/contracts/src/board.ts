@@ -2,11 +2,18 @@ import * as Effect from "effect/Effect";
 
 import * as Schema from "effect/Schema";
 
-import { ProjectId, RunId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  ProjectId,
+  ProviderThreadId,
+  RunId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
-import { ThreadGroup } from "./orchestrationV2.ts";
+import { OrchestrationV2ProviderTurnTokenUsage, ThreadGroup } from "./orchestrationV2.ts";
 import { ProjectIconColor } from "./project.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
+import { ThreadTokenUsageSnapshot } from "./providerRuntime.ts";
 
 // Wire types of the Factory Board (docs/factory-board/spec.md). The terms Board, Sub-canvas, Box,
 // Location and Model are the ones in spec.md section 2.
@@ -56,7 +63,9 @@ export type BoardSubCanvasColour = typeof BoardSubCanvasColour.Type;
 
 /**
  * R3: a named area of the Board that gets a few things done. `x`, `y`, `width` and `height` are in
- * Board coordinates, which do not change when the Board is panned or zoomed.
+ * Board coordinates, which do not change when the Board is panned or zoomed. R32: `location` is
+ * the T3 Code project chosen in its header, as the design's Sub-canvas has a location of its own.
+ * A Sub-canvas stored before one was chosen has none, and is where its Boxes are.
  */
 export const BoardSubCanvas = Schema.Struct({
   id: BoardSubCanvasId,
@@ -66,6 +75,7 @@ export const BoardSubCanvas = Schema.Struct({
   width: Schema.Finite,
   height: Schema.Finite,
   colour: Schema.NullOr(BoardSubCanvasColour),
+  location: Schema.optionalKey(ProjectId),
 });
 export type BoardSubCanvas = typeof BoardSubCanvas.Type;
 
@@ -178,6 +188,19 @@ export const BoardDelivery = Schema.Struct({
 export type BoardDelivery = typeof BoardDelivery.Type;
 
 /**
+ * R33: one entry of a Sub-canvas's history: the T3 Code thread group of one run (R30), or the
+ * Board's own group for chats no run started that a run made their Box let go of, with its chats
+ * and the Box each was the chat of. T3 Code keeps no Sub-canvas with a group, and no group while
+ * its Thread groups setting is off, so the Board keeps this itself.
+ */
+export const BoardRun = Schema.Struct({
+  group: ThreadGroup,
+  subCanvasId: BoardSubCanvasId,
+  chats: Schema.Array(Schema.Struct({ boxId: BoardBoxId, threadId: ThreadId })),
+});
+export type BoardRun = typeof BoardRun.Type;
+
+/**
  * R2: the one Board. Later entries of each list are drawn over earlier ones. `revision` counts the
  * batches of operations that have changed the Board, so a client can tell which of its own changes
  * the Board it was sent already holds.
@@ -189,6 +212,8 @@ export const Board = Schema.Struct({
   steps: listOf(BoardStep),
   lines: listOf(BoardLine),
   deliveries: listOf(BoardDelivery),
+  // R33: the history of every Sub-canvas, oldest entry first.
+  runs: listOf(BoardRun),
 });
 export type Board = typeof Board.Type;
 
@@ -207,6 +232,9 @@ export const BoardEditOperation = Schema.Union([
     width: Schema.optionalKey(Schema.Finite),
     height: Schema.optionalKey(Schema.Finite),
     colour: Schema.optionalKey(Schema.NullOr(BoardSubCanvasColour)),
+    // R32: the project picked in the header. It becomes the location of every Box of the
+    // Sub-canvas too, which is where each starts its next chat.
+    location: Schema.optionalKey(ProjectId),
   }),
   Schema.Struct({ type: Schema.Literal("subCanvas.remove"), id: BoardSubCanvasId }),
   Schema.Struct({ type: Schema.Literal("box.add"), box: BoardBox }),
@@ -362,6 +390,34 @@ export const BoardApplyResult = Schema.Struct({
 });
 export type BoardApplyResult = typeof BoardApplyResult.Type;
 
+/** R35: the chat whose usage is subscribed to. */
+export const BoardChatUsageInput = Schema.Struct({ threadId: ThreadId });
+export type BoardChatUsageInput = typeof BoardChatUsageInput.Type;
+
+/**
+ * R35: what T3 Code holds about the usage of one provider thread of a chat: the provider thread's
+ * own `contextUsage` and `updatedAt`, and `tokenUsage`, the newest report of its turns. They are
+ * T3 Code's values as they are, so a client reads them the way T3 Code's context meter does.
+ */
+export const BoardChatUsage = Schema.Struct({
+  providerThreadId: ProviderThreadId,
+  contextUsage: Schema.NullOr(ThreadTokenUsageSnapshot),
+  updatedAt: Schema.DateTimeUtc,
+  tokenUsage: Schema.NullOr(OrchestrationV2ProviderTurnTokenUsage),
+});
+export type BoardChatUsage = typeof BoardChatUsage.Type;
+
+/**
+ * R35: what a subscriber to a chat's usage receives: what T3 Code holds now, once, then one
+ * provider thread's usage each time T3 Code reports a change of it. A snapshot replaces what the
+ * client held, which is also what a reconnect sends first.
+ */
+export const BoardChatUsageStreamItem = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("snapshot"), usage: Schema.Array(BoardChatUsage) }),
+  Schema.Struct({ type: Schema.Literal("usage"), usage: BoardChatUsage }),
+]);
+export type BoardChatUsageStreamItem = typeof BoardChatUsageStreamItem.Type;
+
 /** R15: existing chats to bring onto the Board, each as a new Box at `x`, `y`. */
 export const BoardAddChatsInput = Schema.Struct({
   chats: Schema.Array(
@@ -385,7 +441,8 @@ export type BoardAddChatsResult = typeof BoardAddChatsResult.Type;
 /**
  * R14: a Sub-canvas as a file the owner can keep and share. It holds what is needed to recreate
  * the Sub-canvas and nothing of a run: no chat, no OUTPUT, no answer and no location, which the
- * owner gives when he imports it. Positions are measured from the Sub-canvas's top left corner.
+ * owner picks in its header once it is imported. Positions are measured from the Sub-canvas's
+ * top left corner.
  */
 export const BoardSubCanvasFile = Schema.Struct({
   factoryBoardSubCanvas: Schema.Literal(1),

@@ -14,7 +14,13 @@ import {
   type BoardStepId,
   type BoardSubCanvas,
 } from "@t3tools/contracts/board";
-import { type BoardRunTarget, boardStep, isBoardBox, stepsRunReaches } from "@t3tools/shared/board";
+import {
+  type BoardRunTarget,
+  boardStep,
+  boxChatIsKept,
+  isBoardBox,
+  stepsRunReaches,
+} from "@t3tools/shared/board";
 import { useGT } from "gt-react";
 import type { KeyboardEvent } from "react";
 
@@ -214,13 +220,14 @@ export function useRunBoard(environmentId: EnvironmentId) {
       ),
     );
     if (confirmed._tag === "Failure" || !confirmed.value) return;
+    // R33: a chat the run lets go of stays in a history, and so stays one of the Board's, in the
+    // group it was started in. Only a chat that has no history to be in is left to T3 Code (R5).
     const letGo = reached.flatMap((step) => {
-      const chatId = isBoardBox(step) ? (step.threadId ?? step.startingThreadId) : undefined;
+      if (!isBoardBox(step) || boxChatIsKept(board.runs, step)) return [];
+      const chatId = step.threadId ?? step.startingThreadId;
       return chatId === undefined ? [] : [chatId];
     });
     const ran = await apply([{ ...target, runId: randomUUID() }]);
-    // R5: a chat the run let go of is no longer one of the Board's. R30: a chat of an earlier
-    // run stays in that run's group.
     if (ran?.[0] === true) for (const chatId of letGo) setRelation(chatId, false);
   };
   return {

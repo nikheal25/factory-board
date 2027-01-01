@@ -14,6 +14,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -142,14 +143,19 @@ const make = Effect.gen(function* () {
       ]);
       if (claimed.applied[0] !== true) return "again" as const;
     }
-    const defaults = resolveProjectSettings(yield* settings.getSettings, location).settings;
     const { commandId, messageId } = boxStartIds(threadId);
+    // R32: the Box's location follows its Sub-canvas's project, also once the Box has its chat.
+    // A start that is asked of T3 Code again is asked with the project the chat is in, because
+    // T3 Code refuses a launch it has seen before for another project.
+    const chat = started ? yield* Effect.option(chats.read(threadId)) : Option.none();
+    const projectId = Option.getOrNull(chat)?.location ?? location;
+    const defaults = resolveProjectSettings(yield* settings.getSettings, projectId).settings;
     // R7: the chat is started as T3 Code starts any thread, in the project's own folder.
     const launched = yield* Effect.exit(
       t3.launch({
         commandId,
         threadId,
-        projectId: location,
+        projectId,
         title: firstLineTitle(text) ?? text,
         generateTitle: true,
         modelSelection: model,

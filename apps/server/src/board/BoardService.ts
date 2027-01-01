@@ -5,12 +5,14 @@ import {
   type BoardApplyResult,
   type BoardBox,
   type BoardChatReadError,
+  type BoardChatUsageStreamItem,
   type BoardOperation,
   BoardStorageError,
   type BoardStreamItem,
 } from "@t3tools/contracts/board";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
-import { applyBoardOperations, EMPTY_BOARD } from "@t3tools/shared/board";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { applyBoardOperations, EMPTY_BOARD, withHistoryOfBoxes } from "@t3tools/shared/board";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -51,12 +53,21 @@ export class BoardService extends Context.Service<
     readonly addChats: (
       input: BoardAddChatsInput,
     ) => Effect.Effect<BoardAddChatsResult, BoardStorageError | BoardChatReadError>;
+    /** R35: the usage of a chat as T3 Code holds it, then each change of it (`BoardChatReader`). */
+    readonly chatUsage: (
+      threadId: ThreadId,
+    ) => Stream.Stream<BoardChatUsageStreamItem, BoardChatReadError>;
   }
 >()("t3/board/BoardService") {}
 
 const BoardJson = Schema.fromJsonString(Board);
 const decodeBoard = Schema.decodeUnknownEffect(BoardJson);
 const encodeBoard = Schema.encodeEffect(BoardJson);
+// R33: whether a stored Board has a history. Decoding the Board gives one without it an empty
+// history, which says nothing about the file.
+const decodeStoredHistory = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ runs: Schema.optionalKey(Schema.Unknown) })),
+);
 
 const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -81,9 +92,15 @@ const make = Effect.gen(function* () {
       Effect.mapError((cause) => new BoardStorageError({ operation: "read", cause })),
     );
     if (Option.isNone(raw)) return EMPTY_BOARD;
-    return yield* decodeBoard(raw.value).pipe(
+    const stored = yield* decodeBoard(raw.value).pipe(
       Effect.mapError((cause) => new BoardStorageError({ operation: "decode", cause })),
     );
+    const history = yield* decodeStoredHistory(raw.value).pipe(
+      Effect.mapError((cause) => new BoardStorageError({ operation: "decode", cause })),
+    );
+    // R33: a Board stored before its history was kept is read with the runs its Boxes are of.
+    // One stored with a history keeps it as it is: what was removed from it stays removed.
+    return "runs" in history ? stored : withHistoryOfBoxes(stored);
   });
 
   const store = Effect.fn("BoardService.store")(
@@ -218,7 +235,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  return BoardService.of({ read: current, subscribe, apply, addChats });
+  return BoardService.of({ read: current, subscribe, apply, addChats, chatUsage: chats.usage });
 });
 
 /** The Board stored in the server's state directory. Needs `ServerConfig` and `BoardChatReader`. */

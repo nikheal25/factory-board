@@ -1,7 +1,7 @@
 # 06 Project dropdown, run history and live runs on the Board
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: nothing. The owner merged the pull request of ticket 04 and gave this ticket himself.
 
 The owner hands this ticket to a new session. Work this ticket and no other.
@@ -150,3 +150,32 @@ The project's standards for the Factory Board apply, all of them. One ticket, on
 ## Resolving
 
 Follow the tracker rule of the map: when done, append `## Answer`, set `Status: resolved`, and add one line under "Decisions so far". If the owner's words and T3 Code's own behaviour do not settle something, set `Status: blocked-on-owner`, write one plain question with one example, and stop.
+
+## Answer
+
+Built on `board/06-project-dropdown-run-history-and-live-runs`. The pull request walks the "Done when" list, shows the flows as videos, and says what each review found.
+
+**The four questions were not answered by the owner**
+
+He was asked the first one and declined all four (`owner-words.md` section 18). So the "Done when" item "Each question above was answered by the owner" is not met. Each was settled as below, and each stays his to overrule.
+
+1. **Choosing another project.** The same sub-canvas is put in that project, with every Box of it. No copy is made. T3 Code's dropdown picks the project of the thing it is shown on, and the design's header location is the sub-canvas's own. "Use at another location" still makes the copy.
+2. **"When I run it in the host."** The host is read as T3 Code. A run starts its chats in the project the dropdown shows, and T3 Code shows them there.
+3. **Boxes in different projects.** The header names each project once and shows none as selected. Picking any project, also one that is named, puts the sub-canvas and every Box of it there. **This departs from the design**, where a Box's own location wins over its sub-canvas's (`poc.html`, `locOf`). On the Board every Box written in the panel has its own location, so the design's rule would make the dropdown change nothing.
+4. **One entry of the history.** One run is one entry: the name of the run's T3 Code thread group, "Working" while it works, and its chats, each with the state T3 Code shows for a chat. A click on a chat opens that chat (R6). The header says how many runs are working.
+
+**Facts later tickets need**
+
+- **Project of a Sub-canvas (R32).** `BoardSubCanvas.location` is optional. `subCanvas.update` with `location` sets it on the Sub-canvas and on every Box of it, except a Box whose start is being asked of T3 Code. `box.add` with no location takes `subCanvasProject`: the Sub-canvas's own location, else the one project its Boxes are in. A Sub-canvas stored before this ticket has no `location`.
+- **The dropdown is T3 Code's own.** `DraftHeroProjectPicker` is exported from T3 Code's new-chat page and fed as that page feeds it. "Add project" is T3 Code's own flow; the command palette's add-project intent takes `onProjectAdded`, which receives the project in place of opening it.
+- **History (R33, R34).** `Board.runs` is one entry for each run: `{ group, subCanvasId, chats }`. The shared reducer keeps it: a run adds its entry, `box.setThread` adds the chat, and a Box that lets go of a chat leaves it in the history. One chat is in one entry. Removing a Sub-canvas removes its entries. It needs no T3 Code setting. A Board file with no `runs` key is given the runs its Boxes are of, once, when it is read.
+- **Live numbers (R35).** `board.subscribeChatUsage` sends what T3 Code holds of a chat's usage once, then each change of a number, from T3 Code's own stored event stream. It replaces the repeated reads of the chat. The header of a Sub-canvas reads one number, so it redraws only when its count of working runs changes.
+
+**Not done, and limits**
+
+- `Board.runs` has no end. It is in every stored write, every snapshot and every `t3 board show`. A cap was not allowed. Storing the history apart from the Board is a later ticket if the owner wants it.
+- Runs from before this ticket are in the history only as far as a Box still holds them.
+- A Box that is part of no Sub-canvas has no history: a chat it lets go of is only in T3 Code. There is no header to show it in, and where to show it is the owner's to say.
+- After a failed usage stream a Box keeps the numbers it had until it is drawn again. T3 Code's subscription helper used here has no retry, and a retry was not asked for.
+- Tool uses has no source in T3 Code. Cost comes only from ACP providers. The free replay provider reports no tokens.
+- Two runs started in the same minute have the same name, because a run is named by its sub-canvas and the minute it started (R30).
