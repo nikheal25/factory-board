@@ -1,46 +1,175 @@
-import { ProjectId, ProviderThreadId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { BoardBoxId } from "@t3tools/contracts/board";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderThreadId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { BoardBoxId, BoardSubCanvasId } from "@t3tools/contracts/board";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
-import { BOARD_THREAD_GROUP, boxStartIds, boxStartMessage } from "@t3tools/shared/board";
+import { BOARD_THREAD_GROUP, boxStartIds } from "@t3tools/shared/board";
 
 import {
   boardGroupChange,
   boxCanStart,
   boxChatUsage,
   boxFinishedRunMs,
+  boxDraftGroup,
+  boxDraftHoldsWriting,
+  boxDraftOperations,
+  boxDraftRefusal,
+  editBoxRequest,
   boxStartSettlement,
+  isBoxDraftGroup,
+  replacedBoxDraftGroups,
 } from "./boardBox.logic.ts";
 
 const ready = {
   prompt: "analyse the code\nand create understanding.md",
-  skill: null,
   location: ProjectId.make("project-1"),
   model: { instanceId: ProviderInstanceId.make("claude"), model: "haiku" },
   threadId: null,
 };
 
-describe("starting a Box", () => {
-  it("R4: the chat starts with the Box's prompt, every line of it", () => {
-    expect(boxStartMessage(ready)).toBe("analyse the code\nand create understanding.md");
+describe("writing a Box in the new-chat view", () => {
+  const environmentId = EnvironmentId.make("environment-1");
+  const id = BoardBoxId.make("box-1");
+  const add = { mode: "add", environmentId, id, x: 40, y: 80, subCanvasId: null } as const;
+  const contents = { prompt: ready.prompt, location: ready.location, model: ready.model };
+  const saved = { id, x: 0, y: 0, subCanvasId: null, ...contents, threadId: null };
+  const edit = editBoxRequest(environmentId, saved);
+  const shown = { subCanvases: [], boxes: [saved], steps: [] };
+  const empty = { subCanvases: [], boxes: [], steps: [] };
+
+  it("R18: the draft of a Box is told apart from a chat's by its thread group", () => {
+    expect(isBoxDraftGroup(boxDraftGroup("one"))).toBe(true);
+    expect(isBoxDraftGroup(BOARD_THREAD_GROUP)).toBe(false);
+    expect(isBoxDraftGroup(undefined)).toBe(false);
   });
 
-  it("R18: a Box with a skill starts its chat by invoking that skill, as T3 Code's composer does", () => {
-    expect(boxStartMessage({ prompt: "the login flow", skill: "review" })).toBe(
-      "$review the login flow",
+  it("R18: two new Boxes being written each keep their own place", () => {
+    const other = { ...add, id: BoardBoxId.make("box-2"), x: 900 };
+    const held = { [boxDraftGroup("one").id]: add };
+
+    expect(boxDraftGroup("two").id).not.toBe(boxDraftGroup("one").id);
+    expect(replacedBoxDraftGroups(held, other)).toEqual([]);
+  });
+
+  it("R18: a Box opened to edit again takes the place of its earlier draft only", () => {
+    const other = { ...edit, id: BoardBoxId.make("box-2") };
+    const elsewhere = { ...edit, environmentId: EnvironmentId.make("environment-2") };
+    const held = {
+      [boxDraftGroup("one").id]: add,
+      [boxDraftGroup("two").id]: edit,
+      [boxDraftGroup("three").id]: other,
+      [boxDraftGroup("four").id]: elsewhere,
+    };
+
+    expect(replacedBoxDraftGroups(held, edit)).toEqual([boxDraftGroup("two").id]);
+  });
+
+  it("R4: a new Box is added where it was asked for, with what the view held", () => {
+    expect(boxDraftOperations(add, contents, empty)).toEqual([
+      {
+        type: "box.add",
+        box: { id, x: 40, y: 80, subCanvasId: null, ...contents, threadId: null },
+      },
+    ]);
+  });
+
+  it("R18: two Boxes written for one Sub-canvas at once are not saved on top of each other", () => {
+    const subCanvasId = BoardSubCanvasId.make("sub-1");
+    const subCanvas = {
+      id: subCanvasId,
+      name: "CI",
+      x: 0,
+      y: 0,
+      width: 720,
+      height: 300,
+      colour: null,
+    };
+    const first = { ...add, subCanvasId };
+    const second = { ...add, id: BoardBoxId.make("box-2"), subCanvasId };
+    const board = { subCanvases: [subCanvas], boxes: [], steps: [] };
+
+    const [added] = boxDraftOperations(first, contents, board);
+    if (added?.type !== "box.add") throw new Error("the first Box was not added");
+    const after = boxDraftOperations(second, contents, { ...board, boxes: [added.box] });
+
+    expect(added.box).toMatchObject({ x: 20, y: 58, subCanvasId });
+    // Both were asked for at the same place; the second goes beside the first.
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({ box: { x: 356, y: 58, subCanvasId } });
+  });
+
+  it("R4: a Box that is edited is sent only what the owner changed since he opened it", () => {
+    expect(boxDraftOperations(edit, { ...contents, prompt: "write the tests" }, shown)).toEqual([
+      { type: "box.update", id, prompt: "write the tests" },
+    ]);
+    expect(boxDraftOperations(edit, { ...contents, model: { ...ready.model } }, shown)).toEqual([]);
+  });
+
+  it("R4: what another client changed while a Box was edited is kept", () => {
+    const meanwhile = { ...shown, boxes: [{ ...saved, prompt: "changed by an agent" }] };
+    const haiku = { ...ready.model, model: "sonnet" };
+
+    expect(boxDraftOperations(edit, { ...contents, model: haiku }, meanwhile)).toEqual([
+      { type: "box.update", id, model: haiku },
+    ]);
+  });
+
+  it("R7: the access chosen in the view is saved with the Box, and sent again only when it changed", () => {
+    const supervised = { ...contents, runtimeMode: "approval-required" } as const;
+    const editSupervised = editBoxRequest(environmentId, { ...saved, ...supervised });
+
+    expect(boxDraftOperations(add, supervised, empty)).toEqual([
+      {
+        type: "box.add",
+        box: { id, x: 40, y: 80, subCanvasId: null, ...supervised, threadId: null },
+      },
+    ]);
+    expect(boxDraftOperations(edit, supervised, shown)).toEqual([
+      { type: "box.update", id, runtimeMode: "approval-required" },
+    ]);
+    expect(boxDraftOperations(editSupervised, supervised, shown)).toEqual([]);
+    // No access chosen in the view: the Box keeps the one it has.
+    expect(boxDraftOperations(editSupervised, contents, shown)).toEqual([]);
+  });
+
+  it("R4: a Box the Board no longer shows is still sent, so the Board can refuse it", () => {
+    expect(boxDraftOperations(edit, contents, empty)).toEqual([
+      { type: "box.update", id, ...contents },
+    ]);
+  });
+
+  it("closing the panel asks first only when something the owner wrote would be dropped", () => {
+    expect(boxDraftHoldsWriting(add, "", false)).toBe(false);
+    expect(boxDraftHoldsWriting(add, "half a prompt", true)).toBe(true);
+    // A Box that is edited starts with its own prompt in the view, which he did not write now.
+    expect(boxDraftHoldsWriting(edit, ready.prompt, true)).toBe(false);
+    expect(boxDraftHoldsWriting(edit, "another prompt", true)).toBe(true);
+  });
+
+  it("R4, R7: a Box is not saved with an attachment, or as if it would start in a worktree", () => {
+    const ok = { request: add, environmentId, textOnly: true, startsInProjectFolder: true };
+
+    expect(boxDraftRefusal(ok)).toBeNull();
+    expect(boxDraftRefusal({ ...ok, request: undefined })).toBe("gone");
+    expect(boxDraftRefusal({ ...ok, environmentId: EnvironmentId.make("other") })).toBe(
+      "elsewhere",
     );
+    expect(boxDraftRefusal({ ...ok, textOnly: false })).toBe("attached");
+    expect(boxDraftRefusal({ ...ok, startsInProjectFolder: false })).toBe("worktree");
   });
+});
 
+describe("starting a Box", () => {
   it("R7: a Box can start once it has a message, a location and a model", () => {
     expect(boxCanStart(ready)).toBe(true);
     expect(boxCanStart({ ...ready, location: null })).toBe(false);
     expect(boxCanStart({ ...ready, model: null })).toBe(false);
     expect(boxCanStart({ ...ready, prompt: "   " })).toBe(false);
-  });
-
-  it("R18: a skill alone is a message, so the Box can start without a prompt", () => {
-    expect(boxCanStart({ ...ready, prompt: "", skill: "setup" })).toBe(true);
   });
 
   it("R4: a Box that has its chat does not start a second one", () => {

@@ -32,15 +32,6 @@ export const EMPTY_BOARD: Board = {
 };
 
 /**
- * The message a Box's chat starts with. R18: a Box can be driven by a skill, and T3 Code invokes a
- * skill by `$name` in the message text, which is what its composer inserts when a skill is picked
- * (apps/web/src/components/chat/ChatComposer.tsx).
- */
-export function boxStartMessage(box: Pick<BoardBox, "prompt" | "skill">): string {
-  return box.skill === null ? box.prompt : `$${box.skill} ${box.prompt}`;
-}
-
-/**
  * R4: the ids a start of a Box sends to T3 Code, all made from the thread it asks for. T3 Code
  * answers a launch it has seen before with the thread that launch made (`ThreadLaunchService` in
  * apps/server/src/orchestration-v2/ThreadLaunchService.ts), so asking again never makes a second
@@ -57,18 +48,58 @@ export function boxStartIds(threadId: ThreadId): {
 }
 
 /**
- * R5: the Board's relation to its chats is shown with T3 Code's thread groups. Every Box's chat is
- * in this one group, so the left-hand list shows which chats are on the Board. The name is the
- * spec's term and is stored with the thread, so it is the same for every client and language.
+ * R5: the Board's relation to its chats is shown with T3 Code's thread groups. The chat of a Box
+ * that no run of a Sub-canvas reached is in this one group, so the left-hand list shows which
+ * chats are on the Board. The name is the spec's term and is stored with the thread, so it is the
+ * same for every client and language.
  */
 export const BOARD_THREAD_GROUP: ThreadGroup = { id: "factory-board", name: "Board" };
+
+const RUN_GROUP_PREFIX = `${BOARD_THREAD_GROUP.id}-run-`;
+
+/** R5, R30: whether a thread group is the Board's own or the group of one of its runs. */
+export function isBoardGroup(group: Pick<ThreadGroup, "id"> | null | undefined): boolean {
+  return (
+    group != null && (group.id === BOARD_THREAD_GROUP.id || group.id.startsWith(RUN_GROUP_PREFIX))
+  );
+}
+
+// T3 Code's limits for a thread group (`ThreadGroup` in packages/contracts/src/orchestrationV2.ts).
+const GROUP_ID_LENGTH = 64;
+const GROUP_NAME_LENGTH = 80;
+
+const plainWords = (text: string) => text.replace(/\p{Cc}+/gu, " ").trim();
+
+/**
+ * R30: the T3 Code thread group of one run of a Sub-canvas: every chat the run starts is in it, so
+ * the left-hand list keeps each run with its chats. The id is made from the run's id and the name
+ * from the Sub-canvas's name and `at`, when the run started, so a run has one group.
+ */
+export function boardRunGroup(run: {
+  readonly runId: string;
+  readonly subCanvasName: string;
+  readonly at: string | undefined;
+}): ThreadGroup {
+  const id = `${RUN_GROUP_PREFIX}${run.runId.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+  const at = run.at === undefined ? "" : plainWords(run.at).slice(0, 24);
+  const ending = at === "" ? " · run" : ` · run ${at}`;
+  const title = plainWords(run.subCanvasName) || "Sub-canvas";
+  return {
+    id: id.slice(0, GROUP_ID_LENGTH),
+    name: `${title.slice(0, GROUP_NAME_LENGTH - ending.length).trimEnd()}${ending}`,
+  };
+}
 
 /**
  * R12: the names by which a Human approval is asked and answered with T3 Code's own workflow
  * question (`ask` in apps/server/src/workflows/Workflows.ts). The server asks with them and a
  * client answers with them, through T3 Code's `workflows.answer`.
  */
-export const BOARD_HUMAN_APPROVAL = { question: "human-approval", choice: "Approve" } as const;
+export const BOARD_HUMAN_APPROVAL = {
+  question: "human-approval",
+  choice: "Approve",
+  no: "No",
+} as const;
 
 /** The Box or other step with this id, or undefined when the Board has none. */
 export function boardStep(
@@ -156,8 +187,8 @@ function chatIsAnotherBox(
   );
 }
 
-// R4: a Box is its chat. Once the chat exists, or T3 Code was asked to start it, the prompt, skill,
-// location and model are what that chat started with and no longer change.
+// R4: a Box is its chat. Once the chat exists, or T3 Code was asked to start it, the prompt, location,
+// model and access are what that chat started with and no longer change.
 function boxContentIsSet(box: BoardBox): boolean {
   return box.threadId !== null || box.startingThreadId !== undefined;
 }
@@ -168,63 +199,178 @@ function membershipIsKnown(board: Board, subCanvasId: BoardSubCanvasId | null | 
 }
 
 // R10: an OUTPUT on its way along each of `lines`. `cause` is what sent it, so the same cause and
-// Line always make the same delivery.
+// Line always make the same delivery. R30: `run` is the run the OUTPUT is of, if it is of one.
 function along(
   lines: ReadonlyArray<BoardLine>,
   cause: string,
   text: string,
   from: BoardStepId | null,
+  run: ThreadGroup | undefined,
 ): ReadonlyArray<BoardDelivery> {
   return lines.map((line) => ({
     id: BoardDeliveryId.make(`${cause}>${line.id}`),
     to: line.to,
     text,
     from,
+    ...(run === undefined ? {} : { run }),
   }));
 }
 
 // Puts deliveries on the Board. R12: an OUTPUT that reaches a Human approval makes it wait again.
+// R30: a Box with no chat is of the run whose OUTPUT reaches it, so its chat starts in that run's
+// group, also when its Line was drawn after the run started.
 function send(board: Board, deliveries: ReadonlyArray<BoardDelivery>): Board {
   const fresh = deliveries.filter(
     (delivery) => !board.deliveries.some((existing) => existing.id === delivery.id),
   );
   if (fresh.length === 0) return board;
-  const reached = new Set(fresh.map((delivery) => delivery.to));
-  const steps = board.steps.some(
-    (step) => step.kind === "humanApproval" && step.approved && reached.has(step.id),
-  )
-    ? board.steps.map((step) =>
-        step.kind === "humanApproval" && step.approved && reached.has(step.id)
-          ? { ...step, approved: false }
-          : step,
-      )
-    : board.steps;
-  return { ...board, steps, deliveries: [...board.deliveries, ...fresh] };
+  const reached = new Map(fresh.map((delivery) => [delivery.to, delivery.run]));
+  const steps = kept(board.steps, (step) => (reached.has(step.id) ? unasked(step) : step));
+  const boxes = kept(board.boxes, (box) => {
+    if (!reached.has(box.id) || box.threadId !== null || box.startingThreadId !== undefined) {
+      return box;
+    }
+    const run = reached.get(box.id);
+    if (sameValue(box.run, run)) return box;
+    const { run: _run, ...rest } = box;
+    return run === undefined ? rest : { ...rest, run };
+  });
+  return { ...board, boxes, steps, deliveries: [...board.deliveries, ...fresh] };
+}
+
+// Maps a list, and gives the same list back when no entry changed, so nothing in it redraws.
+function kept<T>(items: ReadonlyArray<T>, change: (item: T) => T): ReadonlyArray<T> {
+  let next: Array<T> | null = null;
+  items.forEach((item, index) => {
+    const changed = change(item);
+    if (changed === item) return;
+    next ??= items.slice();
+    next[index] = changed;
+  });
+  return next ?? items;
+}
+
+// R12: a Human approval without the answer the owner last gave it.
+function unasked(step: BoardStep): BoardStep {
+  if (step.kind !== "humanApproval" || !(step.approved || step.no !== undefined)) return step;
+  const { no: _no, ...approval } = step;
+  return { ...approval, approved: false };
+}
+
+// R11, R12: a Check or a Human approval without the answer it last gave.
+function unanswered(step: BoardStep): BoardStep {
+  if (step.kind !== "check" || step.last === undefined) return unasked(step);
+  const { last: _last, ...check } = step;
+  return check;
+}
+
+// Every step a Line leads to from `from`, however many Lines away, with `from` itself.
+function reachedFrom(board: Board, from: ReadonlyArray<BoardStepId>): ReadonlySet<BoardStepId> {
+  const seen = new Set(from);
+  const waiting = [...from];
+  for (let next = waiting.pop(); next !== undefined; next = waiting.pop()) {
+    for (const line of board.lines) {
+      if (line.from !== next || seen.has(line.to)) continue;
+      seen.add(line.to);
+      waiting.push(line.to);
+    }
+  }
+  return seen;
+}
+
+type BoardRun = Extract<BoardEditOperation, { type: "step.run" | "subCanvas.run" }>;
+
+/** What a run is of: one step, or a Sub-canvas. A run operation without its `runId`. */
+export type BoardRunTarget =
+  | Pick<Extract<BoardRun, { type: "step.run" }>, "type" | "id">
+  | Pick<Extract<BoardRun, { type: "subCanvas.run" }>, "type" | "id">;
+
+// R20: a run of a step starts at it. A run of a Sub-canvas starts at its steps no Line points to.
+function startsOfRun(board: Board, run: BoardRunTarget): ReadonlyArray<BoardStepId> {
+  if (run.type === "step.run") return boardStep(board, run.id) === undefined ? [] : [run.id];
+  return [...board.boxes, ...board.steps]
+    .filter(
+      (step) => step.subCanvasId === run.id && !board.lines.some((line) => line.to === step.id),
+    )
+    .map((step) => step.id);
+}
+
+/**
+ * R26: the steps a run reaches, which are where it starts and every step a
+ * Line leads to from there. Each of them starts afresh when the run is applied: a Box among them
+ * that has a chat lets go of it and starts a new one.
+ */
+export function stepsRunReaches(
+  board: Board,
+  run: BoardRunTarget,
+): ReadonlyArray<BoardBox | BoardStep> {
+  const reached = reachedFrom(board, startsOfRun(board, run));
+  return [...board.boxes, ...board.steps].filter((step) => reached.has(step.id));
+}
+
+// R30: a run is of the Sub-canvas that was run, or that the step that was run is part of. A run
+// of a step that is part of none is of no Sub-canvas.
+function groupOfRun(board: Board, run: BoardRun): ThreadGroup | undefined {
+  const subCanvasId = run.type === "subCanvas.run" ? run.id : boardStep(board, run.id)?.subCanvasId;
+  const subCanvas = board.subCanvases.find((candidate) => candidate.id === subCanvasId);
+  return subCanvas === undefined
+    ? undefined
+    : boardRunGroup({ runId: run.runId, subCanvasName: subCanvas.name, at: run.at });
+}
+
+// R26: a run starts new chats. A step it reaches keeps nothing of an earlier
+// run: not the Box's chat or OUTPUT, not an answer, not what was on its way to it. The chats
+// themselves are T3 threads and stay in T3 Code. R30: each Box it reaches is of this run from now.
+function afresh(
+  board: Board,
+  reached: ReadonlySet<BoardStepId>,
+  group: ThreadGroup | undefined,
+): Board {
+  const boxes = kept(board.boxes, (box) => {
+    const started =
+      box.threadId !== null || box.startingThreadId !== undefined || box.output !== undefined;
+    if (!reached.has(box.id) || (!started && sameValue(box.run, group))) return box;
+    const { output: _output, startingThreadId: _startingThreadId, run: _run, ...rest } = box;
+    return { ...rest, threadId: null, ...(group === undefined ? {} : { run: group }) };
+  });
+  const steps = kept(board.steps, (step) => (reached.has(step.id) ? unanswered(step) : step));
+  const deliveries = board.deliveries.some((delivery) => reached.has(delivery.to))
+    ? board.deliveries.filter((delivery) => !reached.has(delivery.to))
+    : board.deliveries;
+  return { ...board, boxes, steps, deliveries };
 }
 
 function withoutDelivery(board: Board, id: BoardDeliveryId): Board {
   return { ...board, deliveries: board.deliveries.filter((delivery) => delivery.id !== id) };
 }
 
-// Runs one step (R20). A Start has no work of its own, so it sends along its Lines at once.
-function run(board: Board, id: BoardStepId, runId: string): Board {
-  const step = boardStep(board, id);
-  if (step === undefined) return board;
-  const cause = `run:${runId}`;
-  if (!isBoardBox(step) && step.kind === "start") {
-    return send(
-      board,
-      along(
-        board.lines.filter((line) => line.from === id),
-        cause,
-        "",
-        null,
-      ),
-    );
-  }
-  return send(board, [
-    { id: BoardDeliveryId.make(`${cause}>${id}`), to: id, text: "", from: null },
-  ]);
+// What a run sends (R20). A Start has no work of its own, so it sends along its Lines at once.
+function sentByRun(board: Board, run: BoardRun): ReadonlyArray<BoardDelivery> {
+  const cause = `run:${run.runId}`;
+  const group = groupOfRun(board, run);
+  const ofRun = group === undefined ? {} : { run: group };
+  return startsOfRun(board, run).flatMap((id) => {
+    const step = boardStep(board, id);
+    return step !== undefined && !isBoardBox(step) && step.kind === "start"
+      ? along(
+          board.lines.filter((line) => line.from === id),
+          cause,
+          "",
+          null,
+          group,
+        )
+      : [{ id: BoardDeliveryId.make(`${cause}>${id}`), to: id, text: "", from: null, ...ofRun }];
+  });
+}
+
+// R20. A run that sends nothing, or whose deliveries are still on the Board, changes nothing, so
+// the same run asked twice is one run.
+function run(board: Board, operation: BoardRun): Board {
+  const sent = sentByRun(board, operation);
+  const onBoard = new Set(board.deliveries.map((delivery) => delivery.id));
+  if (sent.every((delivery) => onBoard.has(delivery.id))) return board;
+  const reached = reachedFrom(board, startsOfRun(board, operation));
+  return send(afresh(board, reached, groupOfRun(board, operation)), sent);
 }
 
 function addLine(board: Board, line: BoardLine, carry: boolean): Board {
@@ -243,7 +389,7 @@ function addLine(board: Board, line: BoardLine, carry: boolean): Board {
   const joined = { ...board, lines: [...board.lines, line] };
   // R8, R10: a Line from a Box that already finished carries that Box's OUTPUT now.
   return carry && isBoardBox(from) && from.output !== undefined
-    ? send(joined, along([line], from.output.runId, from.output.text, from.id))
+    ? send(joined, along([line], from.output.runId, from.output.text, from.id, from.run))
     : joined;
 }
 
@@ -276,31 +422,22 @@ export function applyBoardOperation(board: Board, operation: BoardOperation): Bo
     case "subCanvas.update":
       return updateSubCanvas(board, operation);
     case "subCanvas.remove": {
-      // Removing a Sub-canvas removes the group only. Its steps stay, as loose steps.
+      // R27: removing a Sub-canvas removes everything in it. R5: the chats
+      // of its Boxes are T3 threads and stay in T3 Code.
       const subCanvases = board.subCanvases.filter((subCanvas) => subCanvas.id !== operation.id);
       if (subCanvases.length === board.subCanvases.length) return board;
-      // Lists with no member of it keep their identity, so nothing in them redraws.
-      const loose = <T extends BoardBox | BoardStep>(steps: ReadonlyArray<T>) =>
-        steps.some((step) => step.subCanvasId === operation.id)
-          ? steps.map((step) =>
-              step.subCanvasId === operation.id ? { ...step, subCanvasId: null } : step,
-            )
-          : steps;
-      return { ...board, subCanvases, boxes: loose(board.boxes), steps: loose(board.steps) };
-    }
-    case "subCanvas.run": {
-      // R20: running a Sub-canvas starts its steps that no Line points to.
-      let next = board;
+      let next: Board = { ...board, subCanvases };
       for (const step of [...board.boxes, ...board.steps]) {
-        if (step.subCanvasId !== operation.id) continue;
-        if (board.lines.some((line) => line.to === step.id)) continue;
-        next = run(next, step.id, operation.runId);
+        if (step.subCanvasId === operation.id) next = withoutStep(next, step.id) ?? next;
       }
       return next;
     }
+    case "subCanvas.run":
+      return run(board, operation);
     case "box.add": {
       // R9: an OUTPUT is only ever what a turn of the Box's chat produced, never what was sent in.
-      const { output: _output, ...box } = operation.box;
+      // R30: and a Box is of a run only once a run reached it.
+      const { output: _output, run: _run, ...box } = operation.box;
       return boardStep(board, box.id) !== undefined ||
         chatIsAnotherBox(board, box.threadId, null) ||
         !membershipIsKnown(board, box.subCanvasId)
@@ -313,9 +450,9 @@ export function applyBoardOperation(board: Board, operation: BoardOperation): Bo
         type: _type,
         id,
         prompt: _prompt,
-        skill: _skill,
         location: _location,
         model: _model,
+        runtimeMode: _runtimeMode,
         ...place
       } = operation;
       const { type: _sameType, id: _sameId, ...patch } = operation;
@@ -347,9 +484,9 @@ export function applyBoardOperation(board: Board, operation: BoardOperation): Bo
         ? board
         : updateBox(board, operation.id, (box) => {
             const { startingThreadId, ...started } = box;
-            const startedElsewhere =
-              startingThreadId !== undefined && startingThreadId !== operation.threadId;
-            if (box.threadId !== null || startedElsewhere) return box;
+            // Only the start the Box asked for makes its chat: a Box that a run started afresh
+            // meanwhile no longer waits for that start.
+            if (box.threadId !== null || startingThreadId !== operation.threadId) return box;
             return { ...started, threadId: operation.threadId };
           });
     case "box.setOutput": {
@@ -364,6 +501,7 @@ export function applyBoardOperation(board: Board, operation: BoardOperation): Bo
           operation.runId,
           operation.text,
           box.id,
+          box.run,
         ),
       );
     }
@@ -375,7 +513,7 @@ export function applyBoardOperation(board: Board, operation: BoardOperation): Bo
       // R11, R12: a Check's answer or a Human approval is only ever one T3 Code produced.
       const fresh: BoardStep =
         step.kind === "humanApproval"
-          ? { ...step, approved: false }
+          ? unasked(step)
           : step.kind === "check"
             ? {
                 kind: step.kind,
@@ -411,7 +549,7 @@ export function applyBoardOperation(board: Board, operation: BoardOperation): Bo
         ? (withoutStep(board, operation.id) ?? board)
         : board;
     case "step.run":
-      return run(board, operation.id, operation.runId);
+      return run(board, operation);
     case "line.add":
       return addLine(board, operation.line, operation.carry === true);
     case "line.remove": {
@@ -471,6 +609,7 @@ export function applyBoardOperation(board: Board, operation: BoardOperation): Bo
           delivery.id,
           delivery.text,
           delivery.from,
+          delivery.run,
         ),
       );
     }
@@ -480,7 +619,7 @@ export function applyBoardOperation(board: Board, operation: BoardOperation): Bo
       if (delivery === undefined || step === undefined || isBoardBox(step)) return board;
       if (step.kind !== "humanApproval") return board;
       const approved = withoutDelivery(
-        updateStep(board, step.id, (current) => ({ ...current, approved: true })),
+        updateStep(board, step.id, (current) => ({ ...unasked(current), approved: true })),
         delivery.id,
       );
       // R12: when the owner approves, the OUTPUT goes along the step's Lines.
@@ -491,7 +630,19 @@ export function applyBoardOperation(board: Board, operation: BoardOperation): Bo
           delivery.id,
           delivery.text,
           delivery.from,
+          delivery.run,
         ),
+      );
+    }
+    case "humanApproval.no": {
+      const delivery = board.deliveries.find((candidate) => candidate.id === operation.id);
+      const step = delivery === undefined ? undefined : boardStep(board, delivery.to);
+      if (delivery === undefined || step === undefined || isBoardBox(step)) return board;
+      if (step.kind !== "humanApproval") return board;
+      // R28: No stops the flow here, so the OUTPUT goes along no Line.
+      return withoutDelivery(
+        updateStep(board, step.id, (current) => ({ ...unasked(current), no: true })),
+        delivery.id,
       );
     }
   }
@@ -543,8 +694,8 @@ export function exportSubCanvas(board: Board, id: BoardSubCanvasId): BoardSubCan
     boxes: boxes.map((box) => ({
       ...place(box),
       prompt: box.prompt,
-      skill: box.skill,
       model: box.model,
+      ...(box.runtimeMode === undefined ? {} : { runtimeMode: box.runtimeMode }),
     })),
     steps: steps.map((step) =>
       step.kind === "check"
@@ -650,9 +801,9 @@ export function importSubCanvasOperations(
       box: {
         ...place(box),
         prompt: box.prompt,
-        skill: box.skill,
         location,
         model: box.model,
+        ...(box.runtimeMode === undefined ? {} : { runtimeMode: box.runtimeMode }),
         threadId: null,
       },
     })),

@@ -20,9 +20,13 @@ import {
   applyBoardOperation,
   applyBoardOperations,
   EMPTY_BOARD,
+  BOARD_THREAD_GROUP,
   exportSubCanvas,
   importSubCanvasOperations,
+  isBoardGroup,
   readSubCanvasFile,
+  boardRunGroup,
+  stepsRunReaches,
 } from "./board.ts";
 
 const subCanvas = (id: string, overrides: Partial<BoardSubCanvas> = {}): BoardSubCanvas => ({
@@ -41,7 +45,6 @@ const box = (id: string, overrides: Partial<BoardBox> = {}): BoardBox => ({
   x: 0,
   y: 0,
   prompt: "",
-  skill: null,
   location: null,
   model: null,
   threadId: null,
@@ -57,7 +60,6 @@ const boardOf = (subCanvases: Array<BoardSubCanvas>, boxes: Array<BoardBox>): Bo
 
 const ready = {
   prompt: "set up git",
-  skill: "setup",
   location: ProjectId.make("project-1"),
   model: { instanceId: ProviderInstanceId.make("claude"), model: "haiku" },
 };
@@ -92,7 +94,7 @@ describe("applyBoardOperation", () => {
     ]);
   });
 
-  it("R3: removing a Sub-canvas keeps the Boxes that were in it", () => {
+  it("R3: removing a Sub-canvas keeps the Boxes that are not part of it", () => {
     const board = boardOf([subCanvas("ci")], [box("build", { x: 20, y: 20 })]);
 
     const after = applyBoardOperation(board, {
@@ -101,11 +103,11 @@ describe("applyBoardOperation", () => {
     });
 
     expect(after.subCanvases).toEqual([]);
-    expect(after.boxes).toBe(board.boxes);
+    expect(after.boxes).toEqual(board.boxes);
   });
 
-  it("R4: a Box's prompt, skill, location and model are edited one at a time", () => {
-    const board = boardOf([], [box("build", { prompt: "old", skill: "review" })]);
+  it("R4: a Box's prompt, location and model are edited one at a time", () => {
+    const board = boardOf([], [box("build", { prompt: "old", model: ready.model })]);
 
     const after = applyBoardOperation(board, {
       type: "box.update",
@@ -117,22 +119,10 @@ describe("applyBoardOperation", () => {
     expect(after.boxes[0]).toEqual(
       box("build", {
         prompt: "line one\nline two",
-        skill: "review",
         location: ProjectId.make("project-1"),
+        model: ready.model,
       }),
     );
-  });
-
-  it("R4: an update can clear a Box's skill", () => {
-    const board = boardOf([], [box("build", { skill: "review" })]);
-
-    const after = applyBoardOperation(board, {
-      type: "box.update",
-      id: BoardBoxId.make("build"),
-      skill: null,
-    });
-
-    expect(after.boxes[0]?.skill).toBeNull();
   });
 
   it("R5: removing a Box removes only the Box, never a chat", () => {
@@ -214,11 +204,27 @@ describe("applyBoardOperation", () => {
 
     const result = applyBoardOperations(board, [
       { type: "box.update", id: BoardBoxId.make("started"), prompt: "later", x: 7 },
-      { type: "box.update", id: BoardBoxId.make("starting"), prompt: "later", skill: "review" },
+      { type: "box.update", id: BoardBoxId.make("starting"), prompt: "later", model: null },
     ]);
 
     expect(result.applied).toEqual([true, false]);
     expect(result.board.boxes[0]).toMatchObject({ prompt: "first", x: 7 });
+    expect(result.board.boxes[1]).toBe(board.boxes[1]);
+  });
+
+  it("R7: a Box keeps the access it was given, and a Box that has its chat keeps what it started with", () => {
+    const board = boardOf(
+      [],
+      [box("build"), box("started", { threadId: ThreadId.make("thread-1") })],
+    );
+
+    const result = applyBoardOperations(board, [
+      { type: "box.update", id: BoardBoxId.make("build"), runtimeMode: "approval-required" },
+      { type: "box.update", id: BoardBoxId.make("started"), runtimeMode: "approval-required" },
+    ]);
+
+    expect(result.applied).toEqual([true, false]);
+    expect(result.board.boxes[0]?.runtimeMode).toBe("approval-required");
     expect(result.board.boxes[1]).toBe(board.boxes[1]);
   });
 
@@ -647,6 +653,32 @@ describe("Human approval", () => {
 
     expect(approvedOf(added)).toEqual([false]);
   });
+
+  it("R28: when the owner answers No, the OUTPUT stops at the step and the step says No", () => {
+    const no = applyBoardOperation(waiting, { type: "humanApproval.no", id: delivery });
+
+    expect(no.deliveries).toEqual([]);
+    expect(no.steps[0]).toEqual({ ...humanApproval("human"), no: true });
+    expect(applyBoardOperation(no, { type: "humanApproval.no", id: delivery })).toBe(no);
+  });
+
+  it("R28: a step that said No waits again when the next OUTPUT reaches it", () => {
+    const no = applyBoardOperation(waiting, { type: "humanApproval.no", id: delivery });
+
+    const again = finish(no, "validate", "run-2", "Again.");
+
+    expect(again.steps[0]).toEqual(humanApproval("human"));
+    expect(sentTo(again)).toEqual([["human", "Again."]]);
+  });
+
+  it("R28: a step is never added as already answered No", () => {
+    const added = applyBoardOperation(EMPTY_BOARD, {
+      type: "step.add",
+      step: { ...humanApproval("human"), no: true },
+    });
+
+    expect(added.steps[0]).toEqual(humanApproval("human"));
+  });
 });
 
 describe("running", () => {
@@ -711,7 +743,8 @@ describe("running", () => {
     const once = applyBoardOperation(board, { type: "subCanvas.run", id: ci.id, runId: "a" });
     const twice = applyBoardOperation(once, { type: "subCanvas.run", id: ci.id, runId: "b" });
 
-    expect(twice.deliveries).toHaveLength(2);
+    // The new run takes the place of the one before: what that one still had on its way is gone.
+    expect(twice.deliveries.map((delivery) => delivery.id)).toEqual(["run:b>l2"]);
     expect(applyBoardOperation(twice, { type: "subCanvas.run", id: ci.id, runId: "b" })).toBe(
       twice,
     );
@@ -721,6 +754,275 @@ describe("running", () => {
     const run = applyBoardOperation(board, { type: "step.run", id: stepId("loose"), runId: "r" });
 
     expect(sentTo(run)).toEqual([["loose", ""]]);
+  });
+
+  describe("R26: a run starts new chats", () => {
+    const ofRun = boardRunGroup({ runId: "r", subCanvasName: ci.name, at: undefined });
+    const chat = (id: string) => ({
+      threadId: ThreadId.make(`thread-${id}`),
+      output: { runId: runId(`turn-${id}`), text: `OUTPUT of ${id}` },
+    });
+    const ran = flow(
+      [
+        box("build", { ...inCi, ...chat("build") }),
+        box("test", { ...inCi, ...chat("test") }),
+        box("loose", chat("loose")),
+      ],
+      [
+        start("start", ci.id),
+        { ...check("check", ci.id), last: { answer: "yes", reason: "It passed." } },
+        { ...humanApproval("human"), approved: true },
+      ],
+      [
+        line("l1", "start", "build"),
+        line("l2", "build", "test"),
+        line("l3", "test", "check"),
+        line("l4", "check", "human", "yes"),
+      ],
+      [ci],
+    );
+
+    it("every Box the run reaches lets go of its chat and OUTPUT, and the others keep theirs", () => {
+      const run = applyBoardOperation(ran, { type: "subCanvas.run", id: ci.id, runId: "r" });
+
+      expect(run.boxes).toEqual([
+        box("build", { ...inCi, run: ofRun }),
+        box("test", { ...inCi, run: ofRun }),
+        ran.boxes[2],
+      ]);
+      expect(run.boxes[2]).toBe(ran.boxes[2]);
+      expect(sentTo(run)).toEqual([["build", ""]]);
+    });
+
+    it("a Check and a Human approval the run reaches lose the answer of the run before", () => {
+      const run = applyBoardOperation(ran, { type: "subCanvas.run", id: ci.id, runId: "r" });
+
+      expect(run.steps).toEqual([
+        start("start", ci.id),
+        check("check", ci.id),
+        humanApproval("human"),
+      ]);
+    });
+
+    it("what an earlier run still had on its way to those steps is dropped", () => {
+      const earlier = finish(ran, "build", "turn-2", "Late OUTPUT of the run before.");
+      expect(sentTo(earlier)).toEqual([["test", "Late OUTPUT of the run before."]]);
+
+      const run = applyBoardOperation(earlier, { type: "subCanvas.run", id: ci.id, runId: "r" });
+
+      expect(sentTo(run)).toEqual([["build", ""]]);
+    });
+
+    it("a Box that is run by itself starts a new chat, and so does every Box after it", () => {
+      const run = applyBoardOperation(ran, { type: "step.run", id: stepId("build"), runId: "r" });
+
+      expect(run.boxes).toEqual([
+        box("build", { ...inCi, run: ofRun }),
+        box("test", { ...inCi, run: ofRun }),
+        ran.boxes[2],
+      ]);
+      expect(sentTo(run)).toEqual([["build", ""]]);
+    });
+
+    it("a Box that waits for a start of the run before no longer becomes that chat", () => {
+      const starting = flow(
+        [box("build", { startingThreadId: ThreadId.make("thread-old") })],
+        [],
+        [],
+      );
+
+      const run = applyBoardOperations(starting, [
+        { type: "step.run", id: stepId("build"), runId: "r" },
+        {
+          type: "box.setThread",
+          id: BoardBoxId.make("build"),
+          threadId: ThreadId.make("thread-old"),
+        },
+      ]);
+
+      expect(run.applied).toEqual([true, false]);
+      expect(run.board.boxes).toEqual([box("build")]);
+    });
+
+    it("the steps a run reaches are where it starts and every step a Line leads to from there", () => {
+      const ids = (run: Parameters<typeof stepsRunReaches>[1]) =>
+        stepsRunReaches(ran, run).map((step) => step.id);
+
+      expect(ids({ type: "subCanvas.run", id: ci.id })).toEqual([
+        "build",
+        "test",
+        "start",
+        "check",
+        "human",
+      ]);
+      expect(ids({ type: "step.run", id: stepId("test") })).toEqual(["test", "check", "human"]);
+      expect(ids({ type: "step.run", id: stepId("loose") })).toEqual(["loose"]);
+    });
+  });
+
+  describe("R30: every run of a Sub-canvas is kept, as a T3 Code thread group", () => {
+    const named = subCanvas("ci", { name: "Release train" });
+    const other = subCanvas("docs", { name: "Docs" });
+    const onBoard = flow(
+      [box("build", inCi), box("notes", { subCanvasId: other.id }), box("loose")],
+      [start("start", ci.id)],
+      [line("l1", "start", "build"), line("l2", "build", "notes")],
+      [named, other],
+    );
+    const groupOf = (board: Board, id: string) => board.boxes.find((entry) => entry.id === id)?.run;
+
+    it("the Board's own group and a run's group are the Board's, and no other group is", () => {
+      const ofRun = boardRunGroup({ runId: "one", subCanvasName: "Docs", at: "1 Jan 14:05" });
+
+      expect(isBoardGroup(BOARD_THREAD_GROUP)).toBe(true);
+      expect(isBoardGroup(ofRun)).toBe(true);
+      expect(isBoardGroup({ id: "factory-boards" })).toBe(false);
+      expect(isBoardGroup(null)).toBe(false);
+      expect(isBoardGroup(undefined)).toBe(false);
+    });
+
+    it("a run is named by its Sub-canvas and when it started, and has its own group", () => {
+      const first = boardRunGroup({
+        runId: "a",
+        subCanvasName: "Release train",
+        at: "1 Jan 14:05",
+      });
+      const second = boardRunGroup({
+        runId: "b",
+        subCanvasName: "Release train",
+        at: "1 Jan 15:40",
+      });
+
+      expect(first).toEqual({ id: "factory-board-run-a", name: "Release train · run 1 Jan 14:05" });
+      expect(second.id).not.toBe(first.id);
+    });
+
+    it("the group is one T3 Code accepts, whatever the run's id and the Sub-canvas's name are", () => {
+      const group = boardRunGroup({
+        runId: `run 1/${"x".repeat(80)}`,
+        subCanvasName: `  ${"Long name ".repeat(12)}\n`,
+        at: "1 Jan 14:05",
+      });
+
+      expect(group.id).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+      expect(group.name.length).toBeLessThanOrEqual(80);
+      expect(group.name.endsWith(" · run 1 Jan 14:05")).toBe(true);
+      expect(boardRunGroup({ runId: "r", subCanvasName: " ", at: undefined }).name).toBe(
+        "Sub-canvas · run",
+      );
+    });
+
+    it("every Box the run reaches is of that run, also one in another Sub-canvas", () => {
+      const run = applyBoardOperation(onBoard, {
+        type: "subCanvas.run",
+        id: ci.id,
+        runId: "r",
+        at: "1 Jan 14:05",
+      });
+      const group = { id: "factory-board-run-r", name: "Release train · run 1 Jan 14:05" };
+
+      expect(groupOf(run, "build")).toEqual(group);
+      expect(groupOf(run, "notes")).toEqual(group);
+      expect(groupOf(run, "loose")).toBeUndefined();
+    });
+
+    it("the next run is a new group, and a Box it does not reach stays of the run before", () => {
+      const first = applyBoardOperation(onBoard, { type: "subCanvas.run", id: ci.id, runId: "a" });
+      const second = applyBoardOperation(first, {
+        type: "step.run",
+        id: stepId("notes"),
+        runId: "b",
+      });
+
+      expect(groupOf(second, "build")?.id).toBe("factory-board-run-a");
+      expect(groupOf(second, "notes")).toEqual({ id: "factory-board-run-b", name: "Docs · run" });
+    });
+
+    it("a run of a step that is part of no Sub-canvas is of no Sub-canvas", () => {
+      const reached = flow(
+        [box("loose", { run: { id: "factory-board-run-a", name: "Docs · run" } })],
+        [],
+        [],
+      );
+
+      const run = applyBoardOperation(reached, {
+        type: "step.run",
+        id: stepId("loose"),
+        runId: "b",
+      });
+
+      expect(run.boxes).toEqual([box("loose")]);
+    });
+
+    it("a Box joined by a Line after the run started is of that run once its OUTPUT reaches it", () => {
+      const group = { id: "factory-board-run-r", name: "Release train · run 1 Jan 14:05" };
+      const running = applyBoardOperations(onBoard, [
+        { type: "subCanvas.run", id: ci.id, runId: "r", at: "1 Jan 14:05" },
+        { type: "box.add", box: box("late", inCi) },
+        { type: "line.add", line: line("l3", "build", "late") },
+      ]).board;
+      expect(groupOf(running, "late")).toBeUndefined();
+
+      const finished = applyBoardOperation(running, {
+        type: "box.setOutput",
+        id: BoardBoxId.make("build"),
+        runId: RunId.make("turn-1"),
+        text: "Built.",
+      });
+
+      expect(groupOf(finished, "late")).toEqual(group);
+      expect(finished.deliveries.find((delivery) => delivery.to === "late")?.run).toEqual(group);
+    });
+
+    it("an OUTPUT of no run takes a Box with no chat out of the run that reached it before", () => {
+      const earlier = { id: "factory-board-run-a", name: "Docs · run" };
+      const board = flow(
+        [box("loose"), box("notes", { subCanvasId: other.id, run: earlier })],
+        [],
+        [line("l1", "loose", "notes")],
+        [named, other],
+      );
+
+      const sent = applyBoardOperation(board, {
+        type: "box.setOutput",
+        id: BoardBoxId.make("loose"),
+        runId: RunId.make("turn-1"),
+        text: "Done.",
+      });
+
+      expect(groupOf(sent, "notes")).toBeUndefined();
+    });
+
+    it("an OUTPUT that reaches a Box with a chat leaves that Box of the run it is of", () => {
+      const earlier = { id: "factory-board-run-a", name: "Docs · run" };
+      const board = flow(
+        [
+          box("loose"),
+          box("notes", { subCanvasId: other.id, run: earlier, threadId: ThreadId.make("t-1") }),
+        ],
+        [],
+        [line("l1", "loose", "notes")],
+        [named, other],
+      );
+
+      const sent = applyBoardOperation(board, {
+        type: "box.setOutput",
+        id: BoardBoxId.make("loose"),
+        runId: RunId.make("turn-1"),
+        text: "Done.",
+      });
+
+      expect(groupOf(sent, "notes")).toEqual(earlier);
+    });
+
+    it("a Box that is added is of no run, whatever was sent in", () => {
+      const added = applyBoardOperation(boardOf([], []), {
+        type: "box.add",
+        box: box("new", { run: { id: "factory-board-run-a", name: "Docs · run" } }),
+      });
+
+      expect(added.boxes).toEqual([box("new")]);
+    });
   });
 });
 
@@ -763,13 +1065,32 @@ describe("a Sub-canvas and its steps", () => {
     ).toBe(board);
   });
 
-  it("removing a Sub-canvas leaves its steps on the Board as loose steps", () => {
-    const board = flow([box("build", { subCanvasId: ci.id })], [check("check", ci.id)], [], [ci]);
+  it("R27: removing a Sub-canvas removes everything in it", () => {
+    const board = finish(
+      flow(
+        [box("build", { subCanvasId: ci.id }), box("loose"), box("after")],
+        [check("check", ci.id)],
+        [
+          line("inside", "build", "check"),
+          line("out", "check", "after", "yes"),
+          line("in", "loose", "build"),
+          line("apart", "loose", "after"),
+        ],
+        [ci],
+      ),
+      "loose",
+      "run-1",
+      "On its way.",
+    );
 
     const removed = applyBoardOperation(board, { type: "subCanvas.remove", id: ci.id });
 
-    expect(removed.boxes[0]?.subCanvasId).toBeNull();
-    expect(removed.steps[0]?.subCanvasId).toBeNull();
+    expect(removed.subCanvases).toEqual([]);
+    expect(removed.boxes.map((entry) => entry.id)).toEqual(["loose", "after"]);
+    expect(removed.steps).toEqual([]);
+    // The Lines and deliveries of what stays are untouched.
+    expect(removed.lines).toEqual([line("apart", "loose", "after")]);
+    expect(sentTo(removed)).toEqual([["after", "On its way."]]);
   });
 
   it("no two steps share an id, whatever their kinds", () => {
@@ -800,7 +1121,6 @@ describe("export and import", () => {
           x: 120,
           y: 260,
           prompt: "Make the change",
-          skill: "tdd",
           location: ProjectId.make("project-1"),
           model,
           threadId: ThreadId.make("thread-1"),
@@ -847,8 +1167,8 @@ describe("export and import", () => {
     const text = JSON.stringify(file);
 
     expect(file?.boxes).toEqual([
-      { id: "code", x: 20, y: 60, prompt: "Make the change", skill: "tdd", model },
-      { id: "pr", x: 400, y: 60, prompt: "Open the pull request", skill: null, model: null },
+      { id: "code", x: 20, y: 60, prompt: "Make the change", model },
+      { id: "pr", x: 400, y: 60, prompt: "Open the pull request", model: null },
     ]);
     expect(file?.steps.map((step) => step.kind)).toEqual(["check", "humanApproval", "start"]);
     // The Line that leaves the Sub-canvas is not part of it.

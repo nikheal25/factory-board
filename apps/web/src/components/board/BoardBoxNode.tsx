@@ -222,7 +222,7 @@ function BoxLocation(props: {
   );
   if (props.projectId === null) {
     return (
-      <span className="text-muted-foreground/70">
+      <span className="text-muted-foreground">
         <T>No location</T>
       </span>
     );
@@ -235,7 +235,7 @@ function BoxLocation(props: {
 }
 
 /**
- * One Box, drawn as the design draws it: status, model, title, skill, location, latest OUTPUT
+ * One Box, drawn as the design draws it: status, model, title, location, latest OUTPUT
  * (R9) and the chat's numbers at its side (R13). Once it has its chat it is that chat (R4): a
  * click goes to the chat's page (R6). `arriving` and `failed` come from `stepDeliveries`.
  */
@@ -245,7 +245,7 @@ export const BoardBoxNode = memo(function BoardBoxNode(props: {
   readonly canEdit: boolean;
   readonly arriving: BoardDelivery | undefined;
   readonly failed: BoardDelivery | undefined;
-  /** Opens the dialog that edits this Box. Keep its identity stable across renders. */
+  /** Opens the panel to edit this Box. Keep its identity stable across renders. */
   readonly onEdit: (id: BoardBoxId) => void;
 }) {
   const { environmentId, box, canEdit, arriving, failed } = props;
@@ -254,7 +254,7 @@ export const BoardBoxNode = memo(function BoardBoxNode(props: {
   const move = useBoardStore((state) => stepMoveGesture(state.gesture, box.id));
   const startBox = useStartBox(environmentId);
   const removeBox = useRemoveBox(environmentId);
-  const { runStep } = useRunBoard(environmentId);
+  const { runBox } = useRunBoard(environmentId);
   const chatId = box.threadId ?? box.startingThreadId;
   const threadRef = chatId === undefined ? null : scopeThreadRef(environmentId, chatId);
   const shell = useQuietThreadShell(threadRef);
@@ -262,6 +262,7 @@ export const BoardBoxNode = memo(function BoardBoxNode(props: {
   const chatRef = box.threadId !== null || shell !== null ? threadRef : null;
   const { drag, onMoveKey } = useStepMove(environmentId, box, canEdit);
   const title = stepName(box);
+  const name = title === "" ? gt`Empty Box` : title;
   const rest = box.prompt.slice(box.prompt.indexOf(title) + title.length).trim();
   const working = shell !== null && resolveThreadWorkingStartedAt(shell) !== null;
   const openChat = () => {
@@ -272,7 +273,13 @@ export const BoardBoxNode = memo(function BoardBoxNode(props: {
 
   const note =
     failed?.failed !== undefined ? (
-      <span className="text-destructive-foreground">{failed.failed}</span>
+      // The reason is cut to one line; T3 Code's tooltip shows all of it.
+      <SharedTooltipTrigger
+        label={failed.failed}
+        render={<span className="text-destructive-foreground" />}
+      >
+        {failed.failed}
+      </SharedTooltipTrigger>
     ) : arriving !== undefined ? (
       arriving.text === "" ? (
         <T>Starting</T>
@@ -289,23 +296,28 @@ export const BoardBoxNode = memo(function BoardBoxNode(props: {
     ) : chatRef === null ? (
       boxCanStart(box) ? (
         <T>No chat yet</T>
+      ) : box.prompt.trim() === "" ? (
+        <T>Needs a prompt</T>
+      ) : box.location === null ? (
+        <T>Needs a location</T>
       ) : (
-        <T>Needs a prompt, a location and a model</T>
+        <T>Needs a model</T>
       )
     ) : null;
 
   return (
     <article
-      aria-label={title === "" ? gt`Box` : gt`Box: ${{ title }}`}
+      aria-label={gt`Box: ${{ name }}`}
       className={cn(
         "group/step absolute flex touch-none rounded-xl border bg-card text-card-foreground shadow-sm outline-none select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-        chatRef === null ? "border-dashed border-border" : "border-border",
+        chatRef === null ? "border-dashed border-muted-foreground/60" : "border-border",
         working && "border-primary/60",
         failed !== undefined && "border-destructive/60",
         canEdit && "cursor-grab",
         move !== null && "z-10 cursor-grabbing shadow-lg",
       )}
       data-board-item=""
+      data-board-box={box.id}
       // The Box itself takes focus, so the arrow keys move it without a separate grip.
       tabIndex={canEdit ? 0 : undefined}
       style={{
@@ -315,7 +327,12 @@ export const BoardBoxNode = memo(function BoardBoxNode(props: {
         height: BOARD_BOX_SIZE.height,
       }}
       onKeyDown={(event) => {
-        if (event.target === event.currentTarget) onMoveKey(event);
+        if (event.target !== event.currentTarget) return;
+        if (event.key !== "Enter") return onMoveKey(event);
+        // The design: Enter on a Box opens its chat, or its editor while it has none.
+        event.preventDefault();
+        if (chatRef !== null) openChat();
+        else if (box.startingThreadId === undefined) props.onEdit(box.id);
       }}
       {...drag.handlers}
     >
@@ -333,7 +350,7 @@ export const BoardBoxNode = memo(function BoardBoxNode(props: {
         )}
       />
       <div className="relative flex min-w-0 flex-1 flex-col gap-1 py-2 ps-3 pe-2">
-        <div className="flex h-5 min-w-0 items-center gap-1.5 pe-16">
+        <div className="flex h-5 min-w-0 items-center gap-1.5">
           {chatRef === null ? (
             <Badge variant="secondary">
               <T>Not started</T>
@@ -344,14 +361,16 @@ export const BoardBoxNode = memo(function BoardBoxNode(props: {
           <BoxModel environmentId={environmentId} selection={shell?.modelSelection ?? box.model} />
         </div>
         {canEdit ? (
-          <div className="absolute top-1 right-1 flex items-center opacity-0 group-focus-within/step:opacity-100 group-hover/step:opacity-100">
+          // As in the design, the controls lie over the row while they show, so the model's name
+          // has the whole row the rest of the time.
+          <div className="absolute top-1 right-1 flex items-center rounded-md bg-card opacity-0 group-focus-within/step:opacity-100 group-hover/step:opacity-100">
             {chatRef === null ? (
               <SharedTooltipTrigger
                 label={gt`Start`}
                 render={
                   <Button
                     {...BOARD_CONTROL_PROPS}
-                    aria-label={gt`Start Box`}
+                    aria-label={gt`Start Box: ${{ name }}`}
                     // The server is starting this Box with what came along a Line.
                     disabled={!boxCanStart(box) || arriving !== undefined}
                     size="icon-xs"
@@ -364,15 +383,15 @@ export const BoardBoxNode = memo(function BoardBoxNode(props: {
               />
             ) : (
               <SharedTooltipTrigger
-                label={gt`Run again in the same chat`}
+                label={gt`Run again in a new chat`}
                 render={
                   <Button
                     {...BOARD_CONTROL_PROPS}
-                    aria-label={gt`Run Box again`}
+                    aria-label={gt`Run Box again: ${{ name }}`}
                     disabled={working || box.threadId === null}
                     size="icon-xs"
                     variant="ghost"
-                    onClick={() => runStep(box.id)}
+                    onClick={() => void runBox(box.id)}
                   >
                     <RotateCwIcon />
                   </Button>
@@ -386,7 +405,7 @@ export const BoardBoxNode = memo(function BoardBoxNode(props: {
                 render={
                   <Button
                     {...BOARD_CONTROL_PROPS}
-                    aria-label={gt`Edit Box`}
+                    aria-label={gt`Edit Box: ${{ name }}`}
                     size="icon-xs"
                     variant="ghost"
                     onClick={() => props.onEdit(box.id)}
@@ -401,7 +420,7 @@ export const BoardBoxNode = memo(function BoardBoxNode(props: {
               render={
                 <Button
                   {...BOARD_CONTROL_PROPS}
-                  aria-label={gt`Remove Box`}
+                  aria-label={gt`Remove Box: ${{ name }}`}
                   size="icon-xs"
                   variant="ghost-destructive"
                   onClick={() => void removeBox(box)}
@@ -415,7 +434,7 @@ export const BoardBoxNode = memo(function BoardBoxNode(props: {
         <button
           aria-label={
             chatRef === null
-              ? gt`Edit Box`
+              ? gt`Edit Box: ${{ name }}`
               : shell === null
                 ? gt`Open chat`
                 : gt`Open chat: ${{ title: shell.title }}`
@@ -436,7 +455,7 @@ export const BoardBoxNode = memo(function BoardBoxNode(props: {
             )}
             dir={textDirection(title)}
           >
-            {title === "" ? gt`Empty Box` : title}
+            {name}
           </span>
           {rest === "" ? null : (
             <span
@@ -448,9 +467,6 @@ export const BoardBoxNode = memo(function BoardBoxNode(props: {
           )}
         </button>
         <div className="mt-auto flex min-w-0 flex-col gap-0.5 text-xs">
-          {box.skill === null ? null : (
-            <span className="truncate font-mono text-primary">{`$${box.skill}`}</span>
-          )}
           <span className="truncate font-mono text-muted-foreground">
             <BoxLocation
               environmentId={environmentId}
@@ -461,7 +477,13 @@ export const BoardBoxNode = memo(function BoardBoxNode(props: {
         </div>
       </div>
       <BoxChatNumbers shell={shell} />
-      {canEdit ? <BoardStepHandle environmentId={environmentId} stepId={box.id} /> : null}
+      {canEdit ? (
+        <BoardStepHandle
+          environmentId={environmentId}
+          name={gt`Box: ${{ name }}`}
+          stepId={box.id}
+        />
+      ) : null}
     </article>
   );
 });

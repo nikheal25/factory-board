@@ -3,22 +3,33 @@ import {
   boxCanStart,
   boxStartSettlement,
 } from "@t3tools/client-runtime/board/box";
-import { type BoardPoint, cascadedPositions } from "@t3tools/client-runtime/board/canvas";
+import {
+  type BoardPoint,
+  cascadedPositions,
+  stepsOfSubCanvas,
+} from "@t3tools/client-runtime/board/canvas";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import {
   isAtomCommandOutcomeUnknown,
+  settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { type BoardBox, BoardBoxId, type BoardSubCanvasId } from "@t3tools/contracts/board";
-import { BOARD_THREAD_GROUP, boxStartIds, boxStartMessage } from "@t3tools/shared/board";
+import {
+  type BoardBox,
+  BoardBoxId,
+  type BoardSubCanvas,
+  type BoardSubCanvasId,
+} from "@t3tools/contracts/board";
+import { BOARD_THREAD_GROUP, boxStartIds, isBoardBox } from "@t3tools/shared/board";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { useGT, useMessages } from "gt-react";
+import { part, plural, useGT, useMessages } from "gt-react";
 
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { newThreadId, randomUUID } from "../../lib/utils";
+import { readLocalApi } from "../../localApi";
 import { boardEnvironment } from "../../state/board";
 import {
   readEnvironmentThreadGroupsEnabled,
@@ -35,7 +46,7 @@ import { readServerBoard, readShownBoard, useApplyBoard } from "./useBoard";
  * longer is, with T3 Code's thread groups. T3 Code refuses group changes while Settings → Labs →
  * Thread groups is off, so nothing is asked for then; the Board works the same without it.
  */
-function useSetBoardRelation(environmentId: EnvironmentId) {
+export function useSetBoardRelation(environmentId: EnvironmentId) {
   const setGroup = useOrchestrationCommand(threadEnvironment.setGroup, { reportFailure: false });
   return (threadId: ThreadId, onBoard: boolean) => {
     if (!readEnvironmentThreadGroupsEnabled(environmentId)) return;
@@ -47,7 +58,7 @@ function useSetBoardRelation(environmentId: EnvironmentId) {
 
 /**
  * R7: returns the function that starts a Box: a real T3 thread at the Box's location, on its
- * model, whose first message is its prompt driven by its skill. It is started the way T3 Code's
+ * model, whose first message is its prompt. It is started the way T3 Code's
  * composer starts a thread (apps/web/src/components/chat/useMultipleModelSend.ts), in the
  * project's own folder, so it is an ordinary chat in the left-hand list.
  */
@@ -74,7 +85,6 @@ export function useStartBox(environmentId: EnvironmentId) {
           id: box.id,
           threadId,
           prompt: box.prompt,
-          skill: box.skill,
           location,
           model,
         },
@@ -82,9 +92,10 @@ export function useStartBox(environmentId: EnvironmentId) {
       if (claimed?.[0] !== true) return;
     }
     const { commandId, messageId } = boxStartIds(threadId);
-    const text = boxStartMessage(box);
+    const text = box.prompt;
     const title = deriveThreadTitleSeed({ text, attachments: [] }, m);
-    const runtimeMode = resolveProjectSettings(settings, location).settings.defaultRuntimeMode;
+    const runtimeMode =
+      box.runtimeMode ?? resolveProjectSettings(settings, location).settings.defaultRuntimeMode;
     const createdAt = new Date().toISOString();
     const result = await startTurn({
       environmentId,
@@ -107,7 +118,8 @@ export function useStartBox(environmentId: EnvironmentId) {
             worktreePath: null,
             createdAt,
             // R5: T3 Code starts the thread ungrouped while its Thread groups setting is off.
-            group: BOARD_THREAD_GROUP,
+            // R30: a Box a run reached starts its chat in that run's group.
+            group: box.run ?? BOARD_THREAD_GROUP,
           },
         },
         createdAt,
@@ -193,16 +205,76 @@ export function useAddChatsToBoard(environmentId: EnvironmentId) {
 }
 
 /**
- * Returns the function that removes a Box. R5: its chat is never removed; it only stops being
- * shown as one of the Board's.
+ * Returns the function that removes a Box, once the owner said yes in T3 Code's own confirm box
+ * (../../confirmDialog.ts). R5: its chat is never removed. It leaves the plain "Board" group; a
+ * chat of a run stays in its run's group (R30).
  */
 export function useRemoveBox(environmentId: EnvironmentId) {
+  const gt = useGT();
   const apply = useApplyBoard(environmentId);
   const setRelation = useSetBoardRelation(environmentId);
   return async (box: Pick<BoardBox, "id" | "threadId" | "startingThreadId">) => {
-    const removed = await apply([{ type: "box.remove", id: box.id }]);
+    const api = readLocalApi();
+    if (!api) return;
     const chatId = box.threadId ?? box.startingThreadId;
+    const confirmed = await settlePromise(() =>
+      api.dialogs.confirm(
+        [
+          gt`Remove this Box?`,
+          ...(chatId === undefined ? [] : [gt`Its chat stays in T3 Code.`]),
+        ].join("\n"),
+        { variant: "destructive" },
+      ),
+    );
+    if (confirmed._tag === "Failure" || !confirmed.value) return;
+    const removed = await apply([{ type: "box.remove", id: box.id }]);
     // Only once the Box is gone: a chat whose Box stayed is still one of the Board's.
     if (removed?.[0] === true && chatId !== undefined) setRelation(chatId, false);
+  };
+}
+
+/**
+ * Returns the function that removes a Sub-canvas with everything in it (R27). The owner is asked first, in T3 Code's own confirm box (../../confirmDialog.ts), which
+ * tells him what goes. R5: the chats of its Boxes are never removed.
+ */
+export function useRemoveSubCanvas(environmentId: EnvironmentId) {
+  const gt = useGT();
+  const apply = useApplyBoard(environmentId);
+  const setRelation = useSetBoardRelation(environmentId);
+  return async (subCanvas: Pick<BoardSubCanvas, "id" | "name">) => {
+    const board = readShownBoard(environmentId);
+    const api = readLocalApi();
+    if (board === null || !api) return;
+    const members = stepsOfSubCanvas(board, subCanvas.id);
+    const chats = members.flatMap((step) => {
+      const chatId = isBoardBox(step) ? (step.threadId ?? step.startingThreadId) : undefined;
+      return chatId === undefined ? [] : [chatId];
+    });
+    const count = members.length;
+    const confirmed = await settlePromise(() =>
+      api.dialogs.confirm(
+        [
+          subCanvas.name.trim() === ""
+            ? gt`Remove this sub-canvas?`
+            : gt`Remove "${{ name: subCanvas.name.trim() }}"?`,
+          count === 0
+            ? gt`Nothing is in it.`
+            : gt`${plural(
+                { count },
+                {
+                  one: part`The ${{ count }} step in it is removed from the Board with it, with its Lines.`,
+                  other: part`The ${{ count }} steps in it are removed from the Board with it, with their Lines.`,
+                },
+              )}`,
+          ...(chats.length === 0 ? [] : [gt`The chats of its Boxes stay in T3 Code.`]),
+          gt`This cannot be undone.`,
+        ].join("\n"),
+        { variant: "destructive" },
+      ),
+    );
+    if (confirmed._tag === "Failure" || !confirmed.value) return;
+    const removed = await apply([{ type: "subCanvas.remove", id: subCanvas.id }]);
+    // Only once it is gone: a chat whose Box stayed is still one of the Board's.
+    if (removed?.[0] === true) for (const chatId of chats) setRelation(chatId, false);
   };
 }

@@ -1,5 +1,6 @@
 import * as Equal from "effect/Equal";
 import { type M, useMessages, msg } from "gt-react";
+import { isBoxDraftGroup } from "@t3tools/client-runtime/board/box";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import {
@@ -177,6 +178,7 @@ import type { ProviderInstanceEntry } from "../../providerInstances";
 import type { SessionPhase } from "../../types";
 import type { DraftSessionState } from "../../composerDraftStore";
 import { draftSendGroup } from "../../lib/draftThreadGroup";
+import { useSaveBoxDraft } from "../board/useBoxDraft";
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import type { useLogicalProjectEnvironments } from "../../hooks/useLogicalProjectEnvironments";
 import type { useDraftEnvironmentRouting } from "./useDraftEnvironmentRouting";
@@ -421,6 +423,7 @@ export function useComposerSend(input: ComposerSendInput) {
   } = input;
   const linkedEnvironments = useLinkedEnvironments(environmentId);
   const handleNewThread = useNewThreadHandler();
+  const saveBoxDraft = useSaveBoxDraft(environmentId);
   const navigate = useNavigate();
   const clientSettingsHydrated = useClientSettingsHydrated();
   const startThreadTurn = useOrchestrationCommand(startComposerTurn, {
@@ -1105,6 +1108,19 @@ export function useComposerSend(input: ComposerSendInput) {
       environmentContexts: composerEnvironmentContextsSnapshot,
       messageText: messageTextForSend,
     } = sendSnapshot;
+    // Factory Board: a draft opened from the Board is a Box being written. Send saves it to the
+    // Board and starts no chat (components/board/useBoxDraft.ts).
+    const boxDraftGroup = draftThread?.group;
+    if (draftId && isBoxDraftGroup(boxDraftGroup)) {
+      await saveBoxDraft({
+        draftId,
+        group: boxDraftGroup,
+        snapshot: sendSnapshot,
+        location: activeProject.id,
+        model: ctxSelectedModelSelection,
+      });
+      return;
+    }
     let projectIsGitRepo = knownIsGitRepo;
     if (
       knownIsGitRepo === undefined &&

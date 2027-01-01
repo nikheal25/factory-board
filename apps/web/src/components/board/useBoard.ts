@@ -2,8 +2,9 @@ import { useAtomValue } from "@effect/atom-react";
 import { shownBoard, unconfirmedBatches } from "@t3tools/client-runtime/board/overlay";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { Board, BoardEditOperation } from "@t3tools/contracts/board";
+import { subCanvasLocations } from "@t3tools/client-runtime/board/canvas";
+import { type EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { Board, BoardEditOperation, BoardSubCanvasId } from "@t3tools/contracts/board";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useGT, useMessages } from "gt-react";
 
@@ -47,6 +48,22 @@ export function readShownBoard(environmentId: EnvironmentId): Board | null {
  */
 export function readServerBoard(environmentId: EnvironmentId): Board | null {
   return selectBoard(appAtomRegistry.get(boardAtom(environmentId)));
+}
+
+/**
+ * Where a Sub-canvas is: the locations of its Boxes. The component that shows them redraws only
+ * when they change, not on every change to the Board.
+ */
+export function useSubCanvasLocations(
+  environmentId: EnvironmentId,
+  id: BoardSubCanvasId,
+): ReadonlyArray<ProjectId> {
+  // A project id has no line break in it, so the ids are told apart again below.
+  const joined = useAtomValue(boardAtom(environmentId), (result) => {
+    const board = selectBoard(result);
+    return board === null ? "" : subCanvasLocations(board, id).join("\n");
+  });
+  return joined === "" ? [] : joined.split("\n").map((location) => ProjectId.make(location));
 }
 
 /** Whether this connection may change the Board. */

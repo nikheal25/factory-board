@@ -4,10 +4,12 @@ import * as Schema from "effect/Schema";
 
 import { ProjectId, RunId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { ThreadGroup } from "./orchestrationV2.ts";
 import { ProjectIconColor } from "./project.ts";
+import { RuntimeMode } from "./providerPolicy.ts";
 
 // Wire types of the Factory Board (docs/factory-board/spec.md). The terms Board, Sub-canvas, Box,
-// Location, Skill and Model are the ones in spec.md section 2.
+// Location and Model are the ones in spec.md section 2.
 
 /** Identifies one Sub-canvas. The client that adds the Sub-canvas makes the id. */
 export const BoardSubCanvasId = TrimmedNonEmptyString.pipe(Schema.brand("BoardSubCanvasId"));
@@ -69,23 +71,26 @@ export type BoardSubCanvas = typeof BoardSubCanvas.Type;
 
 /**
  * R4: one agent session. `location` is the T3 Code project the chat runs in. `threadId` is the
- * Box's chat: null until the Box is started or a chat is dropped on the Board, then that thread for
- * good. `startingThreadId` is the thread a start asked T3 Code for, kept until that start is known
- * to have made the chat or not, so a start that is asked again never makes a second chat.
+ * Box's chat: null until the Box is started or a chat is dropped on the Board, then that thread
+ * until a run starts the Box afresh. `startingThreadId` is the thread a start asked T3 Code for,
+ * kept until that start is known to have made the chat or not, so it never makes a second chat.
  */
 export const BoardBox = Schema.Struct({
   id: BoardBoxId,
   x: Schema.Finite,
   y: Schema.Finite,
   prompt: Schema.String,
-  skill: Schema.NullOr(TrimmedNonEmptyString),
   location: Schema.NullOr(ProjectId),
   model: Schema.NullOr(ModelSelection),
+  // R7: the access the chat starts with, as T3 Code's composer chooses it. Absent: the location's default.
+  runtimeMode: Schema.optionalKey(RuntimeMode),
   threadId: Schema.NullOr(ThreadId),
   startingThreadId: Schema.optionalKey(ThreadId),
   subCanvasId: SubCanvasMembership,
   // R9: the final response of the chat's latest finished turn, and the turn it is of.
   output: Schema.optionalKey(Schema.Struct({ runId: RunId, text: Schema.String })),
+  // R30: the run that reached the Box last, as the T3 Code thread group that run's chats are in.
+  run: Schema.optionalKey(ThreadGroup),
 });
 export type BoardBox = typeof BoardBox.Type;
 
@@ -110,8 +115,8 @@ export const BoardCheck = Schema.Struct({
 export type BoardCheck = typeof BoardCheck.Type;
 
 /**
- * R12: the step where the owner is required. `text` is what he is asked. `approved` says he
- * approved the OUTPUT that reached it last; it is waiting while a delivery to it is on the Board.
+ * R12: the step where the owner is required. `text` is what he is asked. `approved` and `no` say
+ * how he answered the OUTPUT that reached it last; it waits while a delivery to it is on the Board.
  */
 export const BoardHumanApproval = Schema.Struct({
   kind: Schema.Literal("humanApproval"),
@@ -121,6 +126,7 @@ export const BoardHumanApproval = Schema.Struct({
   subCanvasId: SubCanvasMembership,
   text: Schema.String,
   approved: Schema.Boolean,
+  no: Schema.optionalKey(Schema.Boolean),
 });
 export type BoardHumanApproval = typeof BoardHumanApproval.Type;
 
@@ -164,6 +170,8 @@ export const BoardDelivery = Schema.Struct({
   to: BoardStepId,
   text: Schema.String,
   from: Schema.NullOr(BoardStepId),
+  // R30: the run this OUTPUT is of, so the chat it starts is in that run's group.
+  run: Schema.optionalKey(ThreadGroup),
   workflowRunId: Schema.optionalKey(Schema.String),
   failed: Schema.optionalKey(Schema.String),
 });
@@ -209,27 +217,26 @@ export const BoardEditOperation = Schema.Union([
     y: Schema.optionalKey(Schema.Finite),
     subCanvasId: Schema.optionalKey(Schema.NullOr(BoardSubCanvasId)),
     prompt: Schema.optionalKey(Schema.String),
-    skill: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
     location: Schema.optionalKey(Schema.NullOr(ProjectId)),
     model: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+    runtimeMode: Schema.optionalKey(RuntimeMode),
   }),
   Schema.Struct({ type: Schema.Literal("box.remove"), id: BoardBoxId }),
   // Asks to start the Box as this thread, with what the chat will start with. It is accepted only
-  // while the Box has no chat and no start asked for, and still holds exactly that, so two clients
-  // ask for one chat between them and the chat starts with what the Box shows.
+  // while the Box has no chat and no start asked for, and still holds that prompt, location and
+  // model, so two clients ask for one chat between them.
   Schema.Struct({
     type: Schema.Literal("box.claimStart"),
     id: BoardBoxId,
     threadId: ThreadId,
     prompt: Schema.String,
-    skill: Schema.NullOr(TrimmedNonEmptyString),
     location: ProjectId,
     model: ModelSelection,
   }),
   // Takes back a start that made no chat, so the Box can be edited and started afresh. The server
   // sets the Box's chat instead when T3 Code does have the thread.
   Schema.Struct({ type: Schema.Literal("box.releaseStart"), id: BoardBoxId, threadId: ThreadId }),
-  // Gives a Box that has no chat its chat, unless a start asked for another thread.
+  // Gives a Box its chat: the thread its start asked for, or any thread when no start was asked.
   Schema.Struct({ type: Schema.Literal("box.setThread"), id: BoardBoxId, threadId: ThreadId }),
   Schema.Struct({ type: Schema.Literal("step.add"), step: BoardStep }),
   // `question` and `model` change a Check and `text` a Human approval; a step ignores the others.
@@ -252,18 +259,21 @@ export const BoardEditOperation = Schema.Union([
     carry: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({ type: Schema.Literal("line.remove"), id: BoardLineId }),
-  // Runs one step: a Box starts, or takes its prompt again in its chat; a Start sends along its
-  // Lines. `runId` is made by whoever asks and names what this run sends.
+  // Runs one step: a Box starts a new chat; a Start sends along its Lines. Every step the run
+  // reaches along Lines starts afresh. `runId` is made by whoever asks and names what it sends.
+  // `at` is the server's: when the run started, in the words the run is named with (R30).
   Schema.Struct({
     type: Schema.Literal("step.run"),
     id: BoardStepId,
     runId: TrimmedNonEmptyString,
+    at: Schema.optionalKey(Schema.String),
   }),
   // R20: runs a Sub-canvas by running each of its steps that no Line points to.
   Schema.Struct({
     type: Schema.Literal("subCanvas.run"),
     id: BoardSubCanvasId,
     runId: TrimmedNonEmptyString,
+    at: Schema.optionalKey(Schema.String),
   }),
 ]);
 export type BoardEditOperation = typeof BoardEditOperation.Type;
@@ -303,6 +313,8 @@ export const BoardFlowOperation = Schema.Union([
   }),
   // R12: the owner approved. The OUTPUT goes along the step's Lines.
   Schema.Struct({ type: Schema.Literal("humanApproval.approve"), id: BoardDeliveryId }),
+  // R28: the owner answered No. The OUTPUT stops at the step.
+  Schema.Struct({ type: Schema.Literal("humanApproval.no"), id: BoardDeliveryId }),
 ]);
 export type BoardFlowOperation = typeof BoardFlowOperation.Type;
 
@@ -387,8 +399,8 @@ export const BoardSubCanvasFile = Schema.Struct({
       x: Schema.Finite,
       y: Schema.Finite,
       prompt: Schema.String,
-      skill: Schema.NullOr(TrimmedNonEmptyString),
       model: Schema.NullOr(ModelSelection),
+      runtimeMode: Schema.optionalKey(RuntimeMode),
     }),
   ),
   steps: Schema.Array(

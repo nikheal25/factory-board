@@ -38,11 +38,11 @@ function EnvironmentBoard({ environmentId }: { readonly environmentId: Environme
 }
 
 /**
- * The Board page (R2): the one Board of the environment this client is on, drawn in the main
- * area beside the left-hand list, which stays as it is (R5). It shows the primary environment's
- * Board; a client with no primary shows the first environment that connects and stays on it.
+ * The Board with its header, to fill the main area: the one Board of the environment this client
+ * is on. It shows the primary environment's Board; a client with no primary shows the first
+ * environment that connects and stays on it.
  */
-export function BoardPage() {
+export function BoardPageBody() {
   const gt = useGT();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const connectedIds = useConnectedEnvironmentIds();
@@ -58,28 +58,39 @@ export function BoardPage() {
       : (connectedIds[0] ?? null);
   if (!primaryIsKnown && environmentId !== openId) setOpenId(environmentId);
   return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+      <WorkspacePageHeader electron={isElectron} className="relative bg-background">
+        <WorkspaceBreadcrumb ariaLabel={gt`Board breadcrumb`}>
+          <WorkspaceBreadcrumbItem current>
+            <h1 className="truncate">
+              <T context="page title, the Factory Board">Board</T>
+            </h1>
+          </WorkspaceBreadcrumbItem>
+        </WorkspaceBreadcrumb>
+      </WorkspacePageHeader>
+      {environmentId === null ? (
+        <BoardMessage>
+          <T>Connect to a T3 Code server to open the Board.</T>
+        </BoardMessage>
+      ) : (
+        <EnvironmentBoard key={environmentId} environmentId={environmentId} />
+      )}
+    </div>
+  );
+}
+
+/**
+ * The Board page (R2): the Board drawn in the main area beside the left-hand list, which stays
+ * as it is (R5).
+ */
+export function BoardPage() {
+  const gt = useGT();
+  return (
     <SidebarInset
       {...workspaceAreaProps("board", 1, gt`Board`)}
       className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
     >
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-        <WorkspacePageHeader electron={isElectron} className="relative bg-background">
-          <WorkspaceBreadcrumb ariaLabel={gt`Board breadcrumb`}>
-            <WorkspaceBreadcrumbItem current>
-              <h1 className="truncate">
-                <T context="page title, the Factory Board">Board</T>
-              </h1>
-            </WorkspaceBreadcrumbItem>
-          </WorkspaceBreadcrumb>
-        </WorkspacePageHeader>
-        {environmentId === null ? (
-          <BoardMessage>
-            <T>Connect to a T3 Code server to open the Board.</T>
-          </BoardMessage>
-        ) : (
-          <EnvironmentBoard key={environmentId} environmentId={environmentId} />
-        )}
-      </div>
+      <BoardPageBody />
     </SidebarInset>
   );
 }

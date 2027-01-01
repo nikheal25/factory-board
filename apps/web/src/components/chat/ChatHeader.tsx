@@ -47,6 +47,7 @@ import {
   WorkspaceBreadcrumbSeparator,
   WorkspaceBreadcrumbText,
 } from "../WorkspaceBreadcrumb";
+import { BoardChatCrumb } from "../board/BoardChatCrumb";
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
@@ -330,6 +331,8 @@ export const ChatHeader = memo(function ChatHeader({
         ariaLabel={gt`Thread breadcrumb`}
         className="flex-1 overflow-clip [overflow-clip-margin:2px]"
       >
+        {/* Factory Board: a chat of the Board's leads back to the Board. */}
+        <BoardChatCrumb environmentId={activeThreadEnvironmentId} threadId={activeThreadId} />
         {activeProject ? (
           <>
             <WorkspaceBreadcrumbItem className="shrink">

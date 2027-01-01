@@ -1,12 +1,30 @@
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { BoardBox, BoardEditOperation } from "@t3tools/contracts/board";
+import { EnvironmentId, ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  type Board,
+  type BoardBox,
+  BoardBoxId,
+  type BoardEditOperation,
+  BoardSubCanvasId,
+} from "@t3tools/contracts/board";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderTurn,
   ThreadGroup,
 } from "@t3tools/contracts/orchestrationV2";
 
-import { BOARD_THREAD_GROUP, boxStartMessage } from "@t3tools/shared/board";
+import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { BOARD_THREAD_GROUP } from "@t3tools/shared/board";
+import * as Schema from "effect/Schema";
+
+import {
+  BOARD_BOX_SIZE,
+  boardSteps,
+  freePlaceInSubCanvas,
+  freePosition,
+  growSubCanvasOperations,
+  stepArea,
+} from "./boardCanvas.logic.ts";
 
 import {
   deriveLatestContextWindowSnapshot,
@@ -14,8 +32,183 @@ import {
 } from "../state/contextWindow.ts";
 import type { ThreadRunSummary } from "../state/models.ts";
 
-// The rules of a Box: what its chat starts with, when it can start, and which numbers of its chat
-// T3 Code knows.
+// The rules of a Box: how it is written, when it can start, and which numbers of its chat T3
+// Code knows.
+
+// R4: what a Box has: a prompt, a location and a model. R7: and the access its chat starts with.
+const BoxContents = Schema.Struct({
+  prompt: Schema.String,
+  location: Schema.NullOr(ProjectId),
+  model: Schema.NullOr(ModelSelection),
+  runtimeMode: Schema.optionalKey(RuntimeMode),
+});
+type BoxContents = typeof BoxContents.Type;
+
+/**
+ * What the owner asked for when the panel was opened to write a Box: a new Box, with the id it
+ * will have and where he asked for it, or a Box to edit, with what it held when it was opened.
+ * `environmentId` is the machine of the Board the Box is on.
+ */
+export const BoxDraftRequest = Schema.Union([
+  Schema.Struct({
+    mode: Schema.Literal("add"),
+    environmentId: EnvironmentId,
+    id: BoardBoxId,
+    x: Schema.Finite,
+    y: Schema.Finite,
+    subCanvasId: Schema.NullOr(BoardSubCanvasId),
+  }),
+  Schema.Struct({
+    mode: Schema.Literal("edit"),
+    environmentId: EnvironmentId,
+    id: BoardBoxId,
+    opened: BoxContents,
+  }),
+]);
+export type BoxDraftRequest = typeof BoxDraftRequest.Type;
+
+/** The request that opens the panel to edit a Box, holding what the Box has right now. */
+export function editBoxRequest(environmentId: EnvironmentId, box: BoardBox): BoxDraftRequest {
+  return {
+    mode: "edit",
+    environmentId,
+    id: box.id,
+    opened: {
+      prompt: box.prompt,
+      location: box.location,
+      model: box.model,
+      ...(box.runtimeMode === undefined ? {} : { runtimeMode: box.runtimeMode }),
+    },
+  };
+}
+
+/**
+ * Whether closing the panel would drop something the owner wrote: anything at all for a new Box,
+ * and a prompt other than the Box's own for a Box that is edited. `prompt` and `hasContent` are
+ * the draft's, as T3 Code's composer holds them.
+ */
+export function boxDraftHoldsWriting(
+  request: BoxDraftRequest | undefined,
+  prompt: string | undefined,
+  hasContent: boolean,
+): boolean {
+  return request?.mode === "edit" ? (prompt ?? "") !== request.opened.prompt : hasContent;
+}
+
+/**
+ * Why a Box that was written is not saved, or null when it is. `gone`: the request is no longer
+ * held. `elsewhere`: the draft is on another machine than the Board. `attached`: R4, a Box holds
+ * text only. `worktree`: R7, a Box's chat starts in the project's own folder.
+ */
+export function boxDraftRefusal(input: {
+  readonly request: BoxDraftRequest | undefined;
+  readonly environmentId: EnvironmentId;
+  readonly textOnly: boolean;
+  readonly startsInProjectFolder: boolean;
+}): "gone" | "elsewhere" | "attached" | "worktree" | null {
+  if (input.request === undefined) return "gone";
+  if (input.request.environmentId !== input.environmentId) return "elsewhere";
+  if (!input.textOnly) return "attached";
+  return input.startsInProjectFolder ? null : "worktree";
+}
+
+const BOX_DRAFT_GROUP_PREFIX = `${BOARD_THREAD_GROUP.id}-box-`;
+
+// R18: a Box is written in T3 Code's own new-chat view. Its draft is told apart from a chat's by
+// its thread group, which T3 Code keeps with a draft while a project and a model are chosen
+// (apps/web/src/composerDraftStore.ts). That group is never sent to the server.
+
+/**
+ * The thread group of the draft one Box is written in. Every draft has its own, so two Boxes
+ * being written never share what was asked for. `fresh` names the group and must be letters,
+ * digits, `_` or `-`, as a group's id must (packages/contracts/src/orchestrationV2.ts).
+ */
+export function boxDraftGroup(fresh: string): ThreadGroup {
+  return { id: `${BOX_DRAFT_GROUP_PREFIX}${fresh}`, name: BOARD_THREAD_GROUP.name };
+}
+
+/**
+ * The groups of the drafts a new request takes the place of, among the requests `held` by group
+ * id: a Box that is opened to edit again starts from the Box as the Board shows it, so its
+ * earlier draft goes. A new Box takes no draft's place.
+ */
+export function replacedBoxDraftGroups(
+  held: Readonly<Record<string, BoxDraftRequest>>,
+  request: BoxDraftRequest,
+): ReadonlyArray<string> {
+  if (request.mode === "add") return [];
+  return Object.keys(held).filter((groupId) => {
+    const other = held[groupId];
+    return (
+      other?.mode === "edit" &&
+      other.environmentId === request.environmentId &&
+      other.id === request.id
+    );
+  });
+}
+
+/** Whether a draft's thread group says the draft is a Box being written (`boxDraftGroup`). */
+export function isBoxDraftGroup(group: ThreadGroup | null | undefined): group is ThreadGroup {
+  return group != null && group.id.startsWith(BOX_DRAFT_GROUP_PREFIX);
+}
+
+const sameModel = (a: BoxContents["model"], b: BoxContents["model"]) =>
+  JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * R4: the operations that save a Box written in the panel. A new Box goes where one added now
+ * goes: the first free place of its Sub-canvas, or the place asked for. An edited Box is sent
+ * only what the owner changed since he opened it, so another client's change is kept; one the
+ * Board no longer shows is sent whole, so the Board refuses it. `board` is the shown Board.
+ */
+export function boxDraftOperations(
+  request: BoxDraftRequest,
+  contents: BoxContents,
+  board: Pick<Board, "subCanvases" | "boxes" | "steps"> | null,
+): ReadonlyArray<BoardEditOperation> {
+  if (request.mode === "add") {
+    const steps = board === null ? [] : boardSteps(board);
+    const subCanvas = board?.subCanvases.find((candidate) => candidate.id === request.subCanvasId);
+    const place =
+      subCanvas === undefined
+        ? { ...freePosition({ x: request.x, y: request.y }, steps), height: null }
+        : freePlaceInSubCanvas(subCanvas, BOARD_BOX_SIZE, steps.map(stepArea));
+    return [
+      ...(board === null || subCanvas === undefined || place.height === null
+        ? []
+        : growSubCanvasOperations(board, subCanvas.id, place.height)),
+      {
+        type: "box.add",
+        box: {
+          id: request.id,
+          x: place.x,
+          y: place.y,
+          subCanvasId: request.subCanvasId,
+          prompt: contents.prompt,
+          location: contents.location,
+          model: contents.model,
+          ...(contents.runtimeMode === undefined ? {} : { runtimeMode: contents.runtimeMode }),
+          threadId: null,
+        },
+      },
+    ];
+  }
+  const shown = board?.boxes.some((box) => box.id === request.id) === true;
+  const opened = shown ? request.opened : undefined;
+  const changes = {
+    ...(contents.prompt === opened?.prompt ? {} : { prompt: contents.prompt }),
+    ...(contents.location === opened?.location ? {} : { location: contents.location }),
+    ...(opened !== undefined && sameModel(contents.model, opened.model)
+      ? {}
+      : { model: contents.model }),
+    ...(contents.runtimeMode === undefined || contents.runtimeMode === opened?.runtimeMode
+      ? {}
+      : { runtimeMode: contents.runtimeMode }),
+  };
+  return Object.keys(changes).length === 0
+    ? []
+    : [{ type: "box.update", id: request.id, ...changes }];
+}
 
 /**
  * Whether a Box has what a T3 thread needs to start: a message, a location and a model. A Box
@@ -23,13 +216,10 @@ import type { ThreadRunSummary } from "../state/models.ts";
  * started again: that asks T3 Code for the same thread (`boxStartIds`).
  */
 export function boxCanStart(
-  box: Pick<BoardBox, "prompt" | "skill" | "location" | "model" | "threadId">,
+  box: Pick<BoardBox, "prompt" | "location" | "model" | "threadId">,
 ): boolean {
   return (
-    box.threadId === null &&
-    box.location !== null &&
-    box.model !== null &&
-    boxStartMessage(box).trim() !== ""
+    box.threadId === null && box.location !== null && box.model !== null && box.prompt.trim() !== ""
   );
 }
 

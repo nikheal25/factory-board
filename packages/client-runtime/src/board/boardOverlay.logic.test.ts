@@ -15,7 +15,6 @@ const box = (id: string, x: number): BoardBox => ({
   x,
   y: 0,
   prompt: "",
-  skill: null,
   location: null,
   model: null,
   threadId: null,

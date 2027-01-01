@@ -4,22 +4,27 @@ import {
   stepArea,
   stepAt,
 } from "@t3tools/client-runtime/board/canvas";
-import { lineBetween } from "@t3tools/client-runtime/board/lines";
+import { lineBetween, runCannotAsk } from "@t3tools/client-runtime/board/lines";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import {
   type BoardBox,
   BoardLineId,
   type BoardStep,
   type BoardStepId,
-  type BoardSubCanvasId,
+  type BoardSubCanvas,
 } from "@t3tools/contracts/board";
-import { boardStep, isBoardBox } from "@t3tools/shared/board";
+import { type BoardRunTarget, boardStep, isBoardBox, stepsRunReaches } from "@t3tools/shared/board";
 import { useGT } from "gt-react";
 import type { KeyboardEvent } from "react";
 
 import { randomUUID } from "../../lib/utils";
+import { readLocalApi } from "../../localApi";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { environmentServerConfigsAtom } from "../../state/server";
 import { toastManager } from "../ui/toast";
 import { readShownBoard, useApplyBoard } from "./useBoard";
+import { useSetBoardRelation } from "./useBoardChats";
 import { useBoardPointerDrag } from "./useBoardPointerDrag";
 
 /**
@@ -35,10 +40,20 @@ export function useStepMove(
   const gt = useGT();
   const apply = useApplyBoard(environmentId);
   // Reads the Board when the step moves: it may have been moved from another client meanwhile.
-  const moveBy = (dx: number, dy: number) => {
+  // `dropped`: a drop with the pointer, which the design settles. A move with the keys is not.
+  const moveBy = (dx: number, dy: number, dropped: boolean) => {
     const board = readShownBoard(environmentId);
     if (board === null) return;
-    const operations = moveStepOperations(board, step.id, dx, dy);
+    const operations = moveStepOperations(board, step.id, dx, dy, dropped);
+    if (operations === null) {
+      // R24: the design refuses a drop onto something else and puts the step back.
+      toastManager.add({
+        type: "info",
+        title: gt`No room there`,
+        description: gt`Drop it on free space, fully inside a sub-canvas or fully outside.`,
+      });
+      return;
+    }
     void apply(operations);
     const joined = operations.flatMap((operation) =>
       "subCanvasId" in operation && operation.subCanvasId !== undefined
@@ -62,7 +77,7 @@ export function useStepMove(
       canEdit
         ? { kind: "move", stepIds: new Set([step.id]), subCanvasId: null, dx: 0, dy: 0 }
         : null,
-    commit: (gesture) => moveBy(gesture.dx, gesture.dy),
+    commit: (gesture) => moveBy(gesture.dx, gesture.dy, true),
   });
   return {
     drag,
@@ -70,8 +85,26 @@ export function useStepMove(
       const by = arrowKeyStep(event.key);
       if (by === null) return;
       event.preventDefault();
-      moveBy(by.x, by.y);
+      moveBy(by.x, by.y, false);
     },
+  };
+}
+
+/**
+ * Returns the function that removes a Check, a Human approval or a Start, once the owner said yes
+ * in T3 Code's own confirm box (../../confirmDialog.ts).
+ */
+export function useRemoveStep(environmentId: EnvironmentId) {
+  const gt = useGT();
+  const apply = useApplyBoard(environmentId);
+  return async (id: BoardStepId) => {
+    const api = readLocalApi();
+    if (!api) return;
+    const confirmed = await settlePromise(() =>
+      api.dialogs.confirm(gt`Remove this step?`, { variant: "destructive" }),
+    );
+    if (confirmed._tag === "Failure" || !confirmed.value) return;
+    await apply([{ type: "step.remove", id }]);
   };
 }
 
@@ -140,22 +173,65 @@ export function useLineDrag(environmentId: EnvironmentId, from: BoardStepId, can
 }
 
 /**
- * Returns what runs a Sub-canvas or one step (R20). Each press is one run with its own id. The
- * owner is told when a Sub-canvas has no step to start from.
+ * Returns what runs a Sub-canvas or one step (R20). R26: the owner is asked
+ * first, in T3 Code's own confirm box (../../confirmDialog.ts), which tells him that the Boxes
+ * start new chats. Each confirmed press is one run with its own id.
  */
 export function useRunBoard(environmentId: EnvironmentId) {
   const gt = useGT();
   const apply = useApplyBoard(environmentId);
-  return {
-    runSubCanvas: async (id: BoardSubCanvasId) => {
-      const applied = await apply([{ type: "subCanvas.run", id, runId: randomUUID() }]);
-      if (applied === null || applied[0] === true) return;
+  const setRelation = useSetBoardRelation(environmentId);
+  const run = async (target: BoardRunTarget, question: string) => {
+    const board = readShownBoard(environmentId);
+    const api = readLocalApi();
+    if (board === null || !api) return;
+    const reached = stepsRunReaches(board, target);
+    // A Start does no work itself: a run that reaches nothing else starts nothing.
+    if (!reached.some((step) => isBoardBox(step) || step.kind !== "start")) {
       toastManager.add({
         type: "info",
         title: gt`Nothing to start`,
-        description: gt`Run starts the steps that no Line points to. This sub-canvas has none.`,
+        description:
+          target.type === "subCanvas.run"
+            ? gt`Run starts the steps that no Line points to. This sub-canvas has none.`
+            : gt`No Line leaves this Start.`,
       });
-    },
-    runStep: (id: BoardStepId) => void apply([{ type: "step.run", id, runId: randomUUID() }]),
+      return;
+    }
+    // R12: a Human approval asks with T3 Code's workflows, which are a Labs setting of the server.
+    const cannotAsk = runCannotAsk(
+      reached,
+      appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.settings
+        .workflowsEnabled === true,
+    );
+    const confirmed = await settlePromise(() =>
+      api.dialogs.confirm(
+        [
+          question,
+          gt`This starts new chats.`,
+          ...(cannotAsk ? [gt`Human approval needs Workflows on, in Settings, Labs.`] : []),
+        ].join("\n"),
+      ),
+    );
+    if (confirmed._tag === "Failure" || !confirmed.value) return;
+    const letGo = reached.flatMap((step) => {
+      const chatId = isBoardBox(step) ? (step.threadId ?? step.startingThreadId) : undefined;
+      return chatId === undefined ? [] : [chatId];
+    });
+    const ran = await apply([{ ...target, runId: randomUUID() }]);
+    // R5: a chat the run let go of is no longer one of the Board's. R30: a chat of an earlier
+    // run stays in that run's group.
+    if (ran?.[0] === true) for (const chatId of letGo) setRelation(chatId, false);
+  };
+  return {
+    runSubCanvas: (subCanvas: Pick<BoardSubCanvas, "id" | "name">) =>
+      run(
+        { type: "subCanvas.run", id: subCanvas.id },
+        subCanvas.name.trim() === ""
+          ? gt`Run this sub-canvas?`
+          : gt`Run "${{ name: subCanvas.name.trim() }}"?`,
+      ),
+    runStart: (id: BoardStepId) => run({ type: "step.run", id }, gt`Run from this Start?`),
+    runBox: (id: BoardStepId) => run({ type: "step.run", id }, gt`Run this Box again?`),
   };
 }
