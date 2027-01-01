@@ -253,3 +253,70 @@ Said when the new session asked him the first of the ticket's four questions (wh
 - "No question." "What are you doing?" "What are you talking, beta, gamma?"
 
 He gave no answer to any of the four, so none is recorded as his. Each is settled by what T3 Code itself does and, where T3 Code does not say, by the design. One of them departs from the design. Ticket 06 says how each was settled under "Answer", and each stays his to overrule.
+
+## 19. Hooks that start a sub-canvas by themselves (1 and 2 January 2027)
+
+The spelling is corrected; the words are his.
+
+Said on 1 January 2027, while the ticket for it was written.
+
+What he wants:
+
+- "I want this to have many, many hooks for starting the sub-board. This will make the Board super active, e.g. hooks for a GitHub PR made, hooks for a review, etc. Something that I can make. Mainly for CI we need."
+- "We need more types of start here, e.g. script, bash, or cron jobs for starting. That way people can also create custom ones. That is the goal."
+- "Even consider the ones that I have not asked for. Add all of the ones that are possible."
+- "We can have many triggers for each sub-canvas, so make sure to add that."
+
+Where hooks are:
+
+- "Having hooks that are canvas level."
+- "Hooks can be on their own. And yes, we can do some things with hooks. But a component like Hook is needed outside too."
+- "That hook should show after clicking on Add. That is needed." He said this about a "Hooks" button in the toolbar, which was wrong.
+
+How it may be built:
+
+- "No new code or no custom code. All components must be from T3."
+- "No custom code is allowed. We need to use only existing features, or let the user write that."
+- "It must match 100% with all components. No fake or new components."
+
+The example that is the definition of done:
+
+- "Add one example there which will be part of the ticket as well. It should be a new sub-canvas for this scenario: when any new PR is created, that should start a new agent, and that agent will review the PR in brief and send an image to messenger."
+- "We need some component for that, if T3 already has it. Otherwise it is fine, no need to worry. But that will be the definition of done."
+
+On the ticket:
+
+- "That ticket will need this HTML as reference. But tell the ticket that the actual implementation can be better and needs to be more accurate also."
+- "All of your suggestions should not be taken seriously. I need to focus on the outcome rather than the how."
+
+Said on 2 January 2027, when he gave the ticket to the session that builds it:
+
+- "Start on new tickets. PR is done and merged. You need to create a new branch. But start with this ticket. Ask me questions now if you have any. Otherwise, do until you finish the PR with video and proof."
+
+His answers to that session's questions. Each question is given as it was put to him.
+
+Asked "Which messenger should get the image of the PR review?", with Telegram, Slack and WhatsApp as the choices:
+
+- "Question back to you. Do we have connectors in T3 or not? I do not want custom code. Tell me again."
+
+He was then told that T3 Code has connectors under Settings, Tools (MCP servers), and none for a messenger out of the box, and was asked which connector the agent should send the image with:
+
+- "We can add a custom connector for Slack. But again, tell me how people will add connectors. What if a person needs to add a custom connector? That should also be needed. But Slack works for me now."
+
+Asked "When a hook fires, should it tell the first Box what happened? Example: PR 128 is opened and the first Box gets the text 'PR 128 was opened' with its link.":
+
+- "Yes. But based on user configuration. The hook will emit an event that will be programmable. That is the goal here. We will not have any logic. But the user will add that logic. Maybe we need to introduce a global var that anyone can use in those boxes. In ${format.var}."
+
+He was then asked whether the Board should fill in `${hook.…}` from the event. The example was a Box with the prompt "Review ${hook.body.pull_request.html_url} in brief". Choice 1 was: "Yes, ${hook.…} in any Box. Every Box the run reaches can name a value of the event that started the run, such as ${hook.body.action}. It is filled in when the Box starts. The Board adds no other logic: you write what is used." Choice 2 was the hook's own text only, reaching the first Box the way an OUTPUT does.
+
+- "1 is good. Also make sure it makes sense. E.g. one box can pass info to another as well, right? Have we thought about that? E.g. each chat box can update the variable ${output} or some custom variable. And the next box will get that. And output can be a default variable. I want the user to have that standard. But no custom. Something that is very intuitive and less code is needed."
+
+Told that T3 Code's own scheduled task can only start a chat and not a Start on the Board, and asked to pick between a small piece of new code in T3 Code's scheduler, so that the steps start at once, and one small chat that runs first on every firing:
+
+- "No. We want the feature for our thing. So you need to change logic or add a new component for that."
+
+How that is read: no chat runs in between. The steps start at once, and T3 Code's logic is changed, or a component is added, where the Board needs it. This reading is the session's, not his words.
+
+Asked which repository the real pull request of the proof may be opened in:
+
+- "This PR. When you create a PR then I want it to be fired. Also I will have one more sub-canvas that will monitor issues on all of my repos or some of my repos. I will use this canvas for that."

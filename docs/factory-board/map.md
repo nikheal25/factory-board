@@ -4,7 +4,7 @@ Label: wayfinder:map
 
 ## Destination
 
-The Board works inside this fork of T3 Code, on the `main` branch: requirements R1 to R35 in [`spec.md`](./spec.md) are met, each proven by its ticket's "Done when" list, and built to the standards in `AGENTS.md`. Nothing is in it that the owner did not ask for.
+The Board works inside this fork of T3 Code, on the `main` branch: requirements R1 to R45 in [`spec.md`](./spec.md) are met, each proven by its ticket's "Done when" list, and built to the standards in `AGENTS.md`. Nothing is in it that the owner did not ask for.
 
 ## Notes
 
@@ -31,13 +31,12 @@ The Board works inside this fork of T3 Code, on the `main` branch: requirements 
 
 In scope, not sharp enough to ticket. Do not design or build any of it. It graduates into tickets when the owner specifies it.
 
-- **Subscriber.** Sub-canvases subscribe to events such as a new day or a new PR so they keep running without the owner; a sub-canvas can be run manually, by subscriber, or by cron. "This will be one of the biggest things for us." "We can look into the subscriber later as we go." T3 Code already has schedule, webhook, new-issue and new-PR triggers.
 - **"expose".** The drawing's arrow reads "subscriber, expose". "expose" is not explained.
 - **A Check decided by something other than an LLM call.** "…or something that will be used for validation." Not said which.
 - **Mobile clients.** Not mentioned by the owner.
 
 ## Out of scope
 
-- **Variables in prompts** (`${}`): the owner said "that is for the future".
+- **Custom variables in prompts**: `${hook.…}` and `${output}` are the standard (R41, R42). The owner said "but no custom".
 - **Pi Roam, and Claude Code plugins, as hosts**: T3 Code was chosen.
-- **What the design shows and a ticket forbids**: counters on Boxes and Lines, a Check decided by a command, the "daily" and "bot" kinds of Start, variables in prompts, and its simulated answers.
+- **What the design shows and a ticket forbids**: counters on Boxes and Lines, a Check decided by a command, and its simulated answers.
