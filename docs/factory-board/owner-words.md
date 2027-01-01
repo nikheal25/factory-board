@@ -206,3 +206,44 @@ The second review (26 items, pasted by him as "Factory Board review: issues only
 - "Ok. Implement it. Also address the feedbacks. Run the reviews and find the issues. Use Opus subagent for it. This is not sustainable for me to find bugs and fix them. This is the final pass. Run as long as you like. Final outcome I want a proper PR with video recording. That will be the last thing you will do once all the changes were done."
 
 What he was told of the review before he said "fix it all": real and worth fixing are items 1, 4 to 11, 15 and 20; his call are 2 (a Human approval while Workflows is off) and 3 (one click removes a Box); not legit under his rules, so left, are 13, 16 to 19 and 21 to 26; not checked were 12 and 14.
+
+## 18. The project dropdown, the history of a sub-canvas, and live runs (1 January 2027, after ticket 04 was merged)
+
+Said after he merged the pull request of ticket 04 and used the Board again. The spelling is corrected; the words are his.
+
+On the box "Use at another location" (its words: "A copy of this sub-canvas is added below it, with every Box set to this location. Nothing in the copy has run." with a Location field, Cancel and "Use here"):
+
+- "This is still not good."
+- "On our main page we just select the project like this." (His picture: T3 Code's new-chat page, "What should we build in gamma?", with the project dropdown open. It has a search field, the projects, a pin on the chosen one, and "Add project".)
+- "We need the selected project shown by default in the Board as a dropdown. The exact same component as the main chat box."
+- "It will be somewhere here." (His picture: the header of a sub-canvas, where the project name, "+ Box", "Run", the colour and the three dots are.)
+- "And also when I run it in the host it should show it."
+
+History:
+
+- "Also, are we showing history or not? I do not see the history."
+- "Why are you not showing the history for each sub-canvas?"
+- "It will be a session and it must be shown there. Not per Box. Show it per canvas."
+
+Live runs:
+
+- "Not only that. If I have a sub-canvas running 2 live runs, then in the canvas it should also show that it is running."
+- "Remember, we have one and only one goal. This will be a software factory. So a user like me needs to see all running things properly."
+- "And the canvas also keeps updating values as much as it can, without adding code anti-patterns."
+
+How to work:
+
+- "Think end to end. Fan out adversarial review using Opus subagents. Once that is done, then only act."
+
+The ticket for it:
+
+- "Create a spec file for these changes. I will start a new session and will pass your spec to that session."
+- "You need to tell, as the first instruction to that session, that it should make a new branch."
+- "That new agent will need to make the same PR."
+- "Do not put file names etc. in the spec."
+
+Said when he gave the ticket to the new session:
+
+- "Our app is almost over." "I created a new spec. Implement that. And make a PR."
+- "In the PR have the features as videos rather than words."
+- "Create a new branch first and start. No bs git commands."
