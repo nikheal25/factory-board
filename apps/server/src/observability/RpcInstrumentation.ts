@@ -134,6 +134,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.workflowsDeleteDefinition]: "workflows",
   [WS_METHODS.scheduledTasksSubscribe]: "scheduledTasks",
   [WS_METHODS.boardSubscribe]: "board",
+  [WS_METHODS.boardSubscribeChatUsage]: "board",
   [WS_METHODS.boardApply]: "board",
   [WS_METHODS.boardAddChats]: "board",
   [WS_METHODS.homeWidgetsSubscribe]: "homeWidgets",

@@ -38,6 +38,7 @@ const layerChats = (chat: ChatNow) =>
   Layer.succeed(
     BoardChatReader.BoardChatReader,
     BoardChatReader.BoardChatReader.of({
+      usage: () => Stream.empty,
       read: (threadId) =>
         Effect.succeed(
           threadId === existingChat
@@ -350,6 +351,31 @@ describe("BoardService", () => {
       assert.strictEqual(error._tag, "BoardStorageError");
       assert.strictEqual(error.operation, "decode");
       assert.strictEqual(yield* fs.readFileString(boardPath), "not a board");
+    }).pipe(Effect.provide(layerState)),
+  );
+
+  it.effect("R33: only a Board stored with no history is given the runs its Boxes are of", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { stateDir } = yield* ServerConfig.ServerConfig;
+      const boardPath = path.join(stateDir, "board.json");
+      const run = { id: "factory-board-run-a", name: "CI/CD · run 1 Jan 14:05" };
+      const chat = ThreadId.make("t1");
+      const ran = { ...box, subCanvasId: subCanvas.id, threadId: chat, run };
+      const stored = { revision: 4, subCanvases: [subCanvas], boxes: [ran] };
+      yield* fs.makeDirectory(stateDir, { recursive: true });
+
+      yield* fs.writeFileString(boardPath, JSON.stringify(stored));
+      const before = yield* withBoard(snapshot);
+      // The Sub-canvas's history was removed since: the run its Box is of does not come back.
+      yield* fs.writeFileString(boardPath, JSON.stringify({ ...stored, runs: [] }));
+      const after = yield* withBoard(snapshot);
+
+      assert.deepStrictEqual(before.runs, [
+        { group: run, subCanvasId: subCanvas.id, chats: [{ boxId: box.id, threadId: chat }] },
+      ]);
+      assert.deepStrictEqual(after.runs, []);
     }).pipe(Effect.provide(layerState)),
   );
 });

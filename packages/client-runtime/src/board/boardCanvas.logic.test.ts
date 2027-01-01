@@ -33,6 +33,7 @@ import {
   subCanvasAt,
   subCanvasLocations,
   subCanvasMinSize,
+  subCanvasSelectedProject,
   subCanvasUnder,
   wheelViewport,
   zoomViewport,
@@ -467,7 +468,39 @@ describe("adding a step to a Sub-canvas", () => {
       { ...at("elsewhere", "other"), subCanvasId: null },
     ];
 
-    expect(subCanvasLocations({ boxes }, ci.id)).toEqual(["board", "gamma"]);
+    expect(subCanvasLocations({ subCanvases: [ci], boxes }, ci.id)).toEqual(["board", "gamma"]);
+  });
+
+  it("R32: a Sub-canvas is where the project picked for it is, then where its Boxes are", () => {
+    const picked = { ...ci, location: ProjectId.make("board") };
+    const empty = { ...box("one", 0, 0), subCanvasId: ci.id, location: null };
+    const placed = { ...empty, id: BoardBoxId.make("two"), location: ProjectId.make("gamma") };
+
+    expect(subCanvasLocations({ subCanvases: [picked], boxes: [empty] }, ci.id)).toEqual(["board"]);
+    expect(subCanvasLocations({ subCanvases: [picked], boxes: [empty, placed] }, ci.id)).toEqual([
+      "board",
+      "gamma",
+    ]);
+    expect(subCanvasLocations({ subCanvases: [ci], boxes: [empty] }, ci.id)).toEqual([]);
+  });
+
+  it("R32: the selected project is the one project the Sub-canvas and every Box of it are in", () => {
+    const board = ProjectId.make("board");
+    const picked = { ...ci, location: board };
+    const there = { ...box("one", 0, 0), subCanvasId: ci.id, location: board };
+    const nowhere = { ...there, id: BoardBoxId.make("two"), location: null };
+    const elsewhere = { ...there, id: BoardBoxId.make("three"), location: ProjectId.make("gamma") };
+    const selected = (subCanvases: ReadonlyArray<BoardSubCanvas>, boxes: ReadonlyArray<BoardBox>) =>
+      subCanvasSelectedProject({ subCanvases, boxes }, ci.id);
+
+    expect(selected([picked], [there])).toBe(board);
+    expect(selected([picked], [])).toBe(board);
+    // A Sub-canvas stored before a project was picked for it is where its Boxes are.
+    expect(selected([ci], [there])).toBe(board);
+    // Not everything is there, so no project is the selected one and picking it still applies.
+    expect(selected([picked], [there, nowhere])).toBeNull();
+    expect(selected([picked], [there, elsewhere])).toBeNull();
+    expect(selected([ci], [])).toBeNull();
   });
 
   it("a Sub-canvas that grows moves what is below it down, and nothing else", () => {

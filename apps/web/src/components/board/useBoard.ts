@@ -2,15 +2,22 @@ import { useAtomValue } from "@effect/atom-react";
 import { shownBoard, unconfirmedBatches } from "@t3tools/client-runtime/board/overlay";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { subCanvasLocations } from "@t3tools/client-runtime/board/canvas";
+import { subCanvasLocations, subCanvasSelectedProject } from "@t3tools/client-runtime/board/canvas";
+import { stepName } from "@t3tools/client-runtime/board/lines";
 import { type EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import type { Board, BoardEditOperation, BoardSubCanvasId } from "@t3tools/contracts/board";
+import type {
+  Board,
+  BoardBoxId,
+  BoardEditOperation,
+  BoardRun,
+  BoardSubCanvasId,
+} from "@t3tools/contracts/board";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useGT, useMessages } from "gt-react";
 
 import { randomUUID } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { boardEnvironment } from "../../state/board";
+import { boardEnvironment, boardRunsAtom } from "../../state/board";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { toastManager } from "../ui/toast";
 import { selectBoardPending, useBoardStore } from "./boardStore";
@@ -51,19 +58,70 @@ export function readServerBoard(environmentId: EnvironmentId): Board | null {
 }
 
 /**
- * Where a Sub-canvas is: the locations of its Boxes. The component that shows them redraws only
- * when they change, not on every change to the Board.
+ * R33: the history of every Sub-canvas, as the server last sent it (`boardRunsAtom`). A component
+ * that reads it redraws when a run starts or a Box gets its chat, so read it only in what is
+ * drawn for a moment, such as an open history.
+ */
+export function useBoardRuns(environmentId: EnvironmentId): ReadonlyArray<BoardRun> {
+  return useAtomValue(boardRunsAtom(environmentId));
+}
+
+// A text read off the Board as it is drawn. The component redraws when the text changes, through
+// the server's Board or through this client's unconfirmed changes, and on no other change.
+function useShownBoardText(environmentId: EnvironmentId, read: (board: Board) => string): string {
+  const pendingOf = selectBoardPending(environmentId);
+  const text = (server: Board | null, pending: ReturnType<typeof pendingOf>) =>
+    server === null ? "" : read(shownBoard(server, pending));
+  useAtomValue(boardAtom(environmentId), (result) =>
+    text(selectBoard(result), pendingOf(useBoardStore.getState())),
+  );
+  return useBoardStore((state) => text(readServerBoard(environmentId), pendingOf(state)));
+}
+
+/**
+ * R33: the name of each Box on the Board, by its id, for naming the chats of a history while it
+ * is open. It follows every change to the Board, so use it only in what is drawn for a moment.
+ */
+export function useBoxNames(environmentId: EnvironmentId): ReadonlyMap<BoardBoxId, string> {
+  const board = useShownBoard(environmentId);
+  const names = new Map<BoardBoxId, string>();
+  for (const box of board?.boxes ?? []) {
+    const name = stepName(box);
+    // A Box with nothing written has no name to go by.
+    if (name !== "") names.set(box.id, name);
+  }
+  return names;
+}
+
+/**
+ * R32: where a Sub-canvas is: the project picked for it and the locations of its Boxes, each
+ * once (`subCanvasLocations`). The component that shows them redraws only when they change, not
+ * on every change to the Board.
  */
 export function useSubCanvasLocations(
   environmentId: EnvironmentId,
   id: BoardSubCanvasId,
 ): ReadonlyArray<ProjectId> {
   // A project id has no line break in it, so the ids are told apart again below.
-  const joined = useAtomValue(boardAtom(environmentId), (result) => {
-    const board = selectBoard(result);
-    return board === null ? "" : subCanvasLocations(board, id).join("\n");
-  });
+  const joined = useShownBoardText(environmentId, (board) =>
+    subCanvasLocations(board, id).join("\n"),
+  );
   return joined === "" ? [] : joined.split("\n").map((location) => ProjectId.make(location));
+}
+
+/**
+ * R32: the project a Sub-canvas's dropdown shows as the selected one, or null when the
+ * Sub-canvas and its Boxes are not all in one project (`subCanvasSelectedProject`).
+ */
+export function useSubCanvasSelectedProject(
+  environmentId: EnvironmentId,
+  id: BoardSubCanvasId,
+): ProjectId | null {
+  const selected = useShownBoardText(
+    environmentId,
+    (board) => subCanvasSelectedProject(board, id) ?? "",
+  );
+  return selected === "" ? null : ProjectId.make(selected);
 }
 
 /** Whether this connection may change the Board. */

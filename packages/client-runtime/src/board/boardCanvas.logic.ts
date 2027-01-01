@@ -310,18 +310,35 @@ export function stepsOfSubCanvas(
 }
 
 /**
- * Where a Sub-canvas is: the locations of its Boxes, each once, in the order of its Boxes. A
- * location is stored with each Box (R4), so a Sub-canvas has as many as its Boxes have.
+ * R32: where a Sub-canvas is, each project once: the project picked for it, then the locations
+ * of its Boxes in their order, because a Box starts its chat at its own location (R4). More than
+ * one means they are not all in one project; none means no project is chosen yet.
  */
 export function subCanvasLocations(
-  board: Pick<Board, "boxes">,
+  board: Pick<Board, "subCanvases" | "boxes">,
   id: BoardSubCanvasId,
 ): ReadonlyArray<ProjectId> {
   const locations = new Set<ProjectId>();
+  const own = board.subCanvases.find((candidate) => candidate.id === id)?.location;
+  if (own !== undefined) locations.add(own);
   for (const box of board.boxes) {
     if (box.subCanvasId === id && box.location !== null) locations.add(box.location);
   }
   return [...locations];
+}
+
+/**
+ * R32: the project a Sub-canvas's dropdown shows as the selected one: the one project it is in,
+ * when every Box of it is there. Null otherwise, so that picking any project, also one that is
+ * named in the header, puts the Sub-canvas and every Box of it there.
+ */
+export function subCanvasSelectedProject(
+  board: Pick<Board, "subCanvases" | "boxes">,
+  id: BoardSubCanvasId,
+): ProjectId | null {
+  const [only, ...more] = subCanvasLocations(board, id);
+  if (only === undefined || more.length > 0) return null;
+  return board.boxes.some((box) => box.subCanvasId === id && box.location === null) ? null : only;
 }
 
 /**

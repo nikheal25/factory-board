@@ -33,8 +33,9 @@ function LocationLabel(props: {
 }
 
 /**
- * R29: where a Sub-canvas is, the locations of its Boxes, shown in its
- * header the way T3 Code shows where a chat is. Nothing is drawn while no Box of it has one.
+ * R29, R32: where a Sub-canvas is, shown in its header the way T3 Code shows where a chat is, to
+ * a connection that cannot change the Board: the locations of its Boxes, else the project picked
+ * for it. Nothing is drawn while it has neither.
  */
 export function BoardSubCanvasLocation(props: {
   readonly environmentId: EnvironmentId;

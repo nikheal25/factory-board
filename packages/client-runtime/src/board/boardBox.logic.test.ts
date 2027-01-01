@@ -15,6 +15,7 @@ import {
   boxCanStart,
   boxChatUsage,
   boxFinishedRunMs,
+  boxLiveChatUsage,
   boxDraftGroup,
   boxDraftHoldsWriting,
   boxDraftOperations,
@@ -22,6 +23,8 @@ import {
   editBoxRequest,
   boxStartSettlement,
   isBoxDraftGroup,
+  NO_BOX_CHAT_USAGE,
+  reduceBoxChatUsage,
   replacedBoxDraftGroups,
 } from "./boardBox.logic.ts";
 
@@ -277,6 +280,51 @@ describe("a Box's numbers", () => {
   it("R13: a chat with no usage report yet has no numbers", () => {
     expect(boxChatUsage([providerThread("p1", null)], [], ProviderThreadId.make("p1"))).toBeNull();
     expect(boxChatUsage([], [], null)).toBeNull();
+  });
+
+  describe("R35: the numbers follow what the usage subscription sends", () => {
+    const sent = (id: string, usedTokens: number, time = "10:05:00") => ({
+      providerThreadId: ProviderThreadId.make(id),
+      contextUsage: providerThread(id, 12_500).contextUsage,
+      updatedAt,
+      tokenUsage: { usedTokens, maxTokens: 1_000_000, updatedAt: `2026-12-30T${time}.000Z` },
+    });
+
+    it("R35: the first thing sent replaces what was held, and so does one sent after a reconnect", () => {
+      const first = reduceBoxChatUsage(NO_BOX_CHAT_USAGE, {
+        type: "snapshot",
+        usage: [sent("p1", 20_000)],
+      });
+      const again = reduceBoxChatUsage([sent("gone", 1)], { type: "snapshot", usage: [] });
+
+      expect(first).toEqual([sent("p1", 20_000)]);
+      expect(again).toEqual([]);
+    });
+
+    it("R35: a change replaces the usage of its provider thread and leaves the others", () => {
+      const held = [sent("p1", 20_000), sent("p2", 5_000)];
+
+      const next = reduceBoxChatUsage(held, { type: "usage", usage: sent("p1", 31_000) });
+      const added = reduceBoxChatUsage(held, { type: "usage", usage: sent("p3", 700) });
+
+      expect(next).toEqual([sent("p1", 31_000), sent("p2", 5_000)]);
+      expect(next[1]).toBe(held[1]);
+      expect(added).toEqual([...held, sent("p3", 700)]);
+    });
+
+    it("R35: the numbers are the active provider thread's, under the same rule as before", () => {
+      const held = [sent("p1", 20_000), { ...sent("p2", 0), tokenUsage: null }];
+
+      expect(boxLiveChatUsage(held, ProviderThreadId.make("p1"))).toEqual({
+        usedTokens: 20_000,
+        maxTokens: 1_000_000,
+        toolUses: 7,
+        durationMs: 42_000,
+        cost: { amount: 0.31, currency: "USD" },
+      });
+      expect(boxLiveChatUsage(held, ProviderThreadId.make("p2"))?.usedTokens).toBe(12_500);
+      expect(boxLiveChatUsage(NO_BOX_CHAT_USAGE, ProviderThreadId.make("p1"))).toBeNull();
+    });
   });
 
   it("R13: a finished turn's duration is from its start to its end", () => {

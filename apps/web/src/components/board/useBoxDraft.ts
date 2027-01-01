@@ -8,10 +8,12 @@ import {
   replacedBoxDraftGroups,
 } from "@t3tools/client-runtime/board/box";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { BoardBox } from "@t3tools/contracts/board";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
+import { subCanvasProject } from "@t3tools/shared/board";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { useRef } from "react";
@@ -70,25 +72,38 @@ function discardLeftBoxDrafts(request: BoxDraftRequest): void {
 }
 
 /**
+ * The project T3 Code's home page opens on (homeDraft.ts), among the projects of the machine the
+ * Board is on. Null when that machine has no project.
+ */
+export function readBoardHomeProject(environmentId: EnvironmentId): EnvironmentProject | null {
+  const primaryId = readPrimaryEnvironmentId();
+  return pickHomeProject({
+    projects: readProjects().filter((project) => project.environmentId === environmentId),
+    threads: readVisibleThreadShells(),
+    connectedEnvironmentIds: appAtomRegistry.get(environmentSummaries.connectedEnvironmentIdsAtom),
+    primary: primaryId === null ? null : readEnvironment(primaryId),
+  });
+}
+
+/**
  * R18: returns the function that opens T3 Code's own new-chat view (components/ChatView.tsx) to
- * write a Box. Pass the Box to edit, or null for a new Box. The view opens on the Box's location,
- * else where T3 Code's home page opens (homeDraft.ts) among the projects of the Board's machine.
+ * write a Box. Pass the Box to edit, or null for a new Box. The view opens on the Box's location.
+ * R32: a new Box opens on its Sub-canvas's project (`subCanvasProject`), else where T3 Code's
+ * home page opens, among the projects of the Board's machine.
  */
 export function useOpenBoxDraft(environmentId: EnvironmentId) {
   const openDraft = useNewThreadHandler();
   return async (request: BoxDraftRequest, box: BoardBox | null): Promise<void> => {
-    const projects = readProjects().filter((project) => project.environmentId === environmentId);
-    const primaryId = readPrimaryEnvironmentId();
+    const board = readShownBoard(environmentId);
+    const wanted =
+      box?.location ??
+      (request.mode === "add" && board !== null
+        ? subCanvasProject(board, request.subCanvasId)
+        : null);
     const project =
-      projects.find((candidate) => candidate.id === box?.location) ??
-      pickHomeProject({
-        projects,
-        threads: readVisibleThreadShells(),
-        connectedEnvironmentIds: appAtomRegistry.get(
-          environmentSummaries.connectedEnvironmentIdsAtom,
-        ),
-        primary: primaryId === null ? null : readEnvironment(primaryId),
-      });
+      readProjects().find(
+        (candidate) => candidate.environmentId === environmentId && candidate.id === wanted,
+      ) ?? readBoardHomeProject(environmentId);
     if (project === null) {
       // No project to open the page on: T3 Code's own "Add project" is how one is added.
       openCommandPalette({ open: "add-project" });

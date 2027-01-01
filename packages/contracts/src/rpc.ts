@@ -504,6 +504,8 @@ import {
   BoardApplyInput,
   BoardApplyResult,
   BoardChatReadError,
+  BoardChatUsageInput,
+  BoardChatUsageStreamItem,
   BoardStorageError,
   BoardStreamItem,
   BoardSubscribeInput,
@@ -735,6 +737,7 @@ export const WS_METHODS = {
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   boardSubscribe: "board.subscribe",
+  boardSubscribeChatUsage: "board.subscribeChatUsage",
   boardApply: "board.apply",
   boardAddChats: "board.addChats",
   homeWidgetsSubscribe: "homeWidgets.subscribe",
@@ -2747,6 +2750,15 @@ const WsBoardSubscribeRpc = Rpc.make(WS_METHODS.boardSubscribe, {
   stream: true,
 });
 
+// R35: T3 Code's only live source of a chat's usage for a client is `subscribeThread`, which also
+// carries every piece of text the chat writes. This carries the usage alone.
+const WsBoardSubscribeChatUsageRpc = Rpc.make(WS_METHODS.boardSubscribeChatUsage, {
+  payload: BoardChatUsageInput,
+  success: BoardChatUsageStreamItem,
+  error: Schema.Union([BoardChatReadError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
 const WsBoardApplyRpc = Rpc.make(WS_METHODS.boardApply, {
   payload: BoardApplyInput,
   success: BoardApplyResult,
@@ -2949,6 +2961,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsDeleteDefinitionRpc,
   WsScheduledTasksSubscribeRpc,
   WsBoardSubscribeRpc,
+  WsBoardSubscribeChatUsageRpc,
   WsBoardApplyRpc,
   WsBoardAddChatsRpc,
   WsHomeWidgetsSubscribeRpc,

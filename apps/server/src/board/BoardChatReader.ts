@@ -1,5 +1,5 @@
 import type { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { BoardChatReadError } from "@t3tools/contracts/board";
+import { BoardChatReadError, type BoardChatUsageStreamItem } from "@t3tools/contracts/board";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
@@ -10,8 +10,17 @@ import {
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import {
+  type ChatUsageEvent,
+  chatUsageItems,
+  type ChatUsageState,
+  NO_CHAT_USAGE,
+  withProviderThread,
+  withProviderTurn,
+} from "./BoardChatUsage.logic.ts";
 
 /** What the Board takes from an existing chat when the chat becomes a Box (R15). */
 export interface BoardChat {
@@ -68,6 +77,13 @@ export class BoardChatReader extends Context.Service<
       threadId: ThreadId,
       runId: RunId,
     ) => Effect.Effect<number | null, BoardChatReadError>;
+    /**
+     * R35: the usage T3 Code holds for a chat, once, then each change of it as T3 Code reports
+     * it, for as long as it is read. Nothing is read a second time and nothing polls.
+     */
+    readonly usage: (
+      threadId: ThreadId,
+    ) => Stream.Stream<BoardChatUsageStreamItem, BoardChatReadError>;
   }
 >()("t3/board/BoardChatReader") {}
 
@@ -161,7 +177,66 @@ const make = Effect.gen(function* () {
     return runs[0]?.ordinal ?? null;
   });
 
-  return BoardChatReader.of({ read, outputOf, latestOutput, outputsAfter, ordinalOf });
+  // What T3 Code holds now: the active provider thread and the newest report of its turns, read
+  // with the filter T3 Code's own idle compaction reads them with
+  // (../orchestration-v2/IdleCompactionService.ts), so the read does not grow with the chat.
+  const usageNow = Effect.fn("BoardChatReader.usageNow")(function* (threadId: ThreadId) {
+    const shell = yield* threads.getThreadShell(threadId);
+    const active = shell?.activeProviderThreadId ?? null;
+    if (active === null) return NO_CHAT_USAGE;
+    const records = yield* threads.getThreadRecords(
+      threadId,
+      ["providerThreads", "providerTurns"],
+      {
+        providerThreadIds: [active],
+        providerTurnThreadIds: [active],
+        latestProviderTurnUsageOnly: true,
+      },
+    );
+    let state: ChatUsageState = NO_CHAT_USAGE;
+    for (const thread of records.providerThreads) state = withProviderThread(state, thread).state;
+    for (const turn of records.providerTurns) state = withProviderTurn(state, turn).state;
+    return state;
+  });
+
+  // T3 Code's own stream of one thread's events of one type, from a point in the thread's
+  // history on (`streamStoredEventsFrom` in ../orchestration-v2/Orchestrator.ts). It filters in
+  // the server, so the chat's text never reaches a client through it.
+  const usage: BoardChatReader["Service"]["usage"] = (threadId) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        // Read before the usage is, so a change between the two is sent again and not lost.
+        const afterSequence = yield* threads.getThreadEventSequence(threadId);
+        // A read that fails must not leave the Box without its live numbers.
+        const held = yield* usageNow(threadId).pipe(
+          Effect.tapError((error) =>
+            Effect.logWarning("The usage of a Board chat could not be read", error),
+          ),
+          Effect.orElseSucceed(() => NO_CHAT_USAGE),
+        );
+        const events = Stream.merge(
+          threads.streamStoredEventsFrom({
+            threadId,
+            afterSequence,
+            eventType: "provider-thread.updated",
+          }),
+          threads.streamStoredEventsFrom({
+            threadId,
+            afterSequence,
+            eventType: "provider-turn.updated",
+          }),
+        ).pipe(
+          Stream.flatMap(({ event }): Stream.Stream<ChatUsageEvent> =>
+            event.type === "provider-thread.updated" || event.type === "provider-turn.updated"
+              ? Stream.succeed(event)
+              : Stream.empty,
+          ),
+        );
+        return chatUsageItems(held, events);
+      }),
+    ).pipe(Stream.mapError((cause) => new BoardChatReadError({ threadId, cause })));
+
+  return BoardChatReader.of({ read, outputOf, latestOutput, outputsAfter, ordinalOf, usage });
 });
 
 /** Reads chats from T3 Code's own thread store. Needs `ThreadManagementService`. */

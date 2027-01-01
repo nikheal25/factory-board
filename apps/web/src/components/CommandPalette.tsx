@@ -647,6 +647,10 @@ function OpenCommandPaletteDialog(props: {
   const [addProjectDraftId] = useState(() =>
     props.openIntent?.kind === "add-project" ? (props.openIntent.draftId ?? null) : null,
   );
+  // "Add project" from a picker that is not a draft's hands that picker the project.
+  const [addProjectReceiver] = useState(() =>
+    props.openIntent?.kind === "add-project" ? (props.openIntent.onProjectAdded ?? null) : null,
+  );
   const captureProjectOpen = () => {
     const draftId = addProjectDraftId;
     const request = Symbol();
@@ -703,6 +707,7 @@ function OpenCommandPaletteDialog(props: {
     projectOpen: ReturnType<typeof captureProjectOpen>,
   ): Promise<void> => {
     if (!projectOpen.isCurrent()) return;
+    if (addProjectReceiver !== null) return addProjectReceiver(projectRef);
     if (project !== null && (await moveDraftToAddedProject(project, projectOpen.pathname))) return;
     if (router.latestLocation.pathname === projectOpen.pathname) {
       await openProjectNewThread(projectRef);
@@ -2408,6 +2413,11 @@ function OpenCommandPaletteDialog(props: {
         }).then((result) =>
           reportProjectFailure(gt`Failed to unarchive project`, result, messages),
         );
+      }
+      if (addProjectReceiver !== null) {
+        addProjectReceiver(scopeProjectRef(existing.environmentId, existing.id));
+        closeProjectView();
+        return;
       }
       if (await moveDraftToAddedProject(existing, router.latestLocation.pathname)) {
         closeProjectView();

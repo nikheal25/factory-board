@@ -8,6 +8,7 @@ import {
   type BoardLine,
   BoardLineId,
   type BoardOperation,
+  type BoardRun,
   type BoardStep,
   BoardStepId,
   type BoardSubCanvas,
@@ -29,6 +30,7 @@ export const EMPTY_BOARD: Board = {
   steps: [],
   lines: [],
   deliveries: [],
+  runs: [],
 };
 
 /**
@@ -149,11 +151,30 @@ function updateSubCanvas(
   const index = board.subCanvases.findIndex((subCanvas) => subCanvas.id === operation.id);
   const current = board.subCanvases[index];
   if (current === undefined) return board;
-  const { type: _type, id: _id, ...patch } = operation;
+  const { type: _type, id, ...patch } = operation;
   const next: BoardSubCanvas = patched(current, patch);
-  return next === current
+  const subCanvases =
+    next === current ? board.subCanvases : replaceAt(board.subCanvases, index, next);
+  // R32: the project picked in the header is where the Sub-canvas runs, so every Box of it is
+  // put there, also one that has its chat: it starts its next chat there. A Box whose start is
+  // asked for is left as it is, because that start is asked again with what it was asked with.
+  const { location } = operation;
+  const boxes =
+    location === undefined
+      ? board.boxes
+      : kept(board.boxes, (box) =>
+          box.subCanvasId !== id || box.location === location || startIsAsked(box)
+            ? box
+            : { ...box, location },
+        );
+  return subCanvases === board.subCanvases && boxes === board.boxes
     ? board
-    : { ...board, subCanvases: replaceAt(board.subCanvases, index, next) };
+    : { ...board, subCanvases, boxes };
+}
+
+// R4: T3 Code was asked to start the Box's chat and the Box does not have it yet.
+function startIsAsked(box: BoardBox): boolean {
+  return box.threadId === null && box.startingThreadId !== undefined;
 }
 
 function updateBox(board: Board, id: BoardBox["id"], update: (box: BoardBox) => BoardBox): Board {
@@ -188,7 +209,8 @@ function chatIsAnotherBox(
 }
 
 // R4: a Box is its chat. Once the chat exists, or T3 Code was asked to start it, the prompt, location,
-// model and access are what that chat started with and no longer change.
+// model and access are what that chat started with, and an edit of the Box no longer changes them.
+// R32: the location alone still follows the project picked for the Box's Sub-canvas.
 function boxContentIsSet(box: BoardBox): boolean {
   return box.threadId !== null || box.startingThreadId !== undefined;
 }
@@ -278,12 +300,110 @@ function reachedFrom(board: Board, from: ReadonlyArray<BoardStepId>): ReadonlySe
   return seen;
 }
 
-type BoardRun = Extract<BoardEditOperation, { type: "step.run" | "subCanvas.run" }>;
+// R33: where the history entry of a group is. A run has one entry, whatever Sub-canvas a Box it
+// reached is part of. The Board's own group has one entry for each Sub-canvas.
+function historyEntryIndex(
+  runs: ReadonlyArray<BoardRun>,
+  group: ThreadGroup,
+  subCanvasId: BoardSubCanvasId | null,
+): number {
+  return runs.findIndex(
+    (entry) =>
+      entry.group.id === group.id &&
+      (group.id !== BOARD_THREAD_GROUP.id || entry.subCanvasId === subCanvasId),
+  );
+}
+
+/**
+ * R33: whether a chat of `box` has a history to be in once the Box lets go of it: the Box is part
+ * of a Sub-canvas, or the run it is of has its entry. A Box of no Sub-canvas that no such run
+ * reached has none, and its chat is then only in T3 Code.
+ */
+export function boxChatIsKept(
+  runs: ReadonlyArray<BoardRun>,
+  box: Pick<BoardBox, "subCanvasId" | "run">,
+): boolean {
+  return (
+    box.subCanvasId !== null || historyEntryIndex(runs, box.run ?? BOARD_THREAD_GROUP, null) !== -1
+  );
+}
+
+// R33: the history with a chat of `box` in the entry of the run the Box is of, or of the Board's
+// own group when it is of none. The entry is made when there is none yet, which is how a run from
+// before the history was kept gets one. One chat is in one entry: a chat that is already in the
+// history, such as one dropped back onto a Box, stays in the run that started it.
+function withChatKept(
+  runs: ReadonlyArray<BoardRun>,
+  box: BoardBox,
+  threadId: ThreadId,
+): ReadonlyArray<BoardRun> {
+  if (runs.some((entry) => entry.chats.some((held) => held.threadId === threadId))) return runs;
+  const group = box.run ?? BOARD_THREAD_GROUP;
+  const index = historyEntryIndex(runs, group, box.subCanvasId);
+  const entry = runs[index];
+  const chat = { boxId: box.id, threadId };
+  if (entry !== undefined) {
+    return replaceAt(runs, index, { ...entry, chats: [...entry.chats, chat] });
+  }
+  return box.subCanvasId === null
+    ? runs
+    : [...runs, { group, subCanvasId: box.subCanvasId, chats: [chat] }];
+}
+
+// R33: the history without a chat that T3 Code never made. A run keeps its entry with no chat
+// in it. The chats no run started have an entry only while there is one of them.
+function withoutChat(runs: ReadonlyArray<BoardRun>, threadId: ThreadId): ReadonlyArray<BoardRun> {
+  if (!runs.some((entry) => entry.chats.some((chat) => chat.threadId === threadId))) return runs;
+  return runs.flatMap((entry) => {
+    const chats = entry.chats.filter((chat) => chat.threadId !== threadId);
+    if (chats.length === entry.chats.length) return [entry];
+    return chats.length === 0 && entry.group.id === BOARD_THREAD_GROUP.id
+      ? []
+      : [{ ...entry, chats }];
+  });
+}
+
+/**
+ * R32: the project a new Box of a Sub-canvas is put in: the one picked for the Sub-canvas, else
+ * the one project its Boxes are in. Null when neither says, and for a Box of no Sub-canvas.
+ */
+export function subCanvasProject(
+  board: Pick<Board, "subCanvases" | "boxes">,
+  id: BoardSubCanvasId | null,
+): ProjectId | null {
+  if (id === null) return null;
+  const own = board.subCanvases.find((candidate) => candidate.id === id)?.location;
+  if (own !== undefined) return own;
+  const ofBoxes = new Set<ProjectId>();
+  for (const box of board.boxes) {
+    if (box.subCanvasId === id && box.location !== null) ofBoxes.add(box.location);
+  }
+  const [only] = ofBoxes;
+  return ofBoxes.size === 1 && only !== undefined ? only : null;
+}
+
+/**
+ * R33: a Board stored before its history was kept holds, on each Box, the run that reached it
+ * last (R30). This gives each of those runs its entry, with the chats the Boxes have, in the
+ * order of the Boxes. Call it only for a Board that was stored with no history: one that has a
+ * history keeps it as it is.
+ */
+export function withHistoryOfBoxes(board: Board): Board {
+  let runs = board.runs;
+  for (const box of board.boxes) {
+    if (box.run !== undefined && box.threadId !== null) {
+      runs = withChatKept(runs, box, box.threadId);
+    }
+  }
+  return runs === board.runs ? board : { ...board, runs };
+}
+
+type RunOperation = Extract<BoardEditOperation, { type: "step.run" | "subCanvas.run" }>;
 
 /** What a run is of: one step, or a Sub-canvas. A run operation without its `runId`. */
 export type BoardRunTarget =
-  | Pick<Extract<BoardRun, { type: "step.run" }>, "type" | "id">
-  | Pick<Extract<BoardRun, { type: "subCanvas.run" }>, "type" | "id">;
+  | Pick<Extract<RunOperation, { type: "step.run" }>, "type" | "id">
+  | Pick<Extract<RunOperation, { type: "subCanvas.run" }>, "type" | "id">;
 
 // R20: a run of a step starts at it. A run of a Sub-canvas starts at its steps no Line points to.
 function startsOfRun(board: Board, run: BoardRunTarget): ReadonlyArray<BoardStepId> {
@@ -309,27 +429,35 @@ export function stepsRunReaches(
 }
 
 // R30: a run is of the Sub-canvas that was run, or that the step that was run is part of. A run
-// of a step that is part of none is of no Sub-canvas.
-function groupOfRun(board: Board, run: BoardRun): ThreadGroup | undefined {
+// of a step that is part of none is of no Sub-canvas. R33: its entry in that Sub-canvas's history.
+function entryOfRun(board: Board, run: RunOperation): BoardRun | undefined {
   const subCanvasId = run.type === "subCanvas.run" ? run.id : boardStep(board, run.id)?.subCanvasId;
   const subCanvas = board.subCanvases.find((candidate) => candidate.id === subCanvasId);
   return subCanvas === undefined
     ? undefined
-    : boardRunGroup({ runId: run.runId, subCanvasName: subCanvas.name, at: run.at });
+    : {
+        group: boardRunGroup({ runId: run.runId, subCanvasName: subCanvas.name, at: run.at }),
+        subCanvasId: subCanvas.id,
+        chats: [],
+      };
 }
 
-// R26: a run starts new chats. A step it reaches keeps nothing of an earlier
-// run: not the Box's chat or OUTPUT, not an answer, not what was on its way to it. The chats
-// themselves are T3 threads and stay in T3 Code. R30: each Box it reaches is of this run from now.
+// R26: a run starts new chats. A step it reaches keeps nothing of an earlier run: not the Box's
+// chat or OUTPUT, not an answer, not what was on its way to it. R30: each Box is of this run now.
+// R33, R34: the chat a Box lets go of, also one whose start is still asked for, stays in the
+// history of the Box's Sub-canvas, so the Board goes on showing a chat that is still working.
 function afresh(
   board: Board,
   reached: ReadonlySet<BoardStepId>,
   group: ThreadGroup | undefined,
 ): Board {
+  let runs = board.runs;
   const boxes = kept(board.boxes, (box) => {
     const started =
       box.threadId !== null || box.startingThreadId !== undefined || box.output !== undefined;
     if (!reached.has(box.id) || (!started && sameValue(box.run, group))) return box;
+    const chat = box.threadId ?? box.startingThreadId;
+    if (chat !== undefined) runs = withChatKept(runs, box, chat);
     const { output: _output, startingThreadId: _startingThreadId, run: _run, ...rest } = box;
     return { ...rest, threadId: null, ...(group === undefined ? {} : { run: group }) };
   });
@@ -337,7 +465,7 @@ function afresh(
   const deliveries = board.deliveries.some((delivery) => reached.has(delivery.to))
     ? board.deliveries.filter((delivery) => !reached.has(delivery.to))
     : board.deliveries;
-  return { ...board, boxes, steps, deliveries };
+  return { ...board, boxes, steps, deliveries, runs };
 }
 
 function withoutDelivery(board: Board, id: BoardDeliveryId): Board {
@@ -345,9 +473,9 @@ function withoutDelivery(board: Board, id: BoardDeliveryId): Board {
 }
 
 // What a run sends (R20). A Start has no work of its own, so it sends along its Lines at once.
-function sentByRun(board: Board, run: BoardRun): ReadonlyArray<BoardDelivery> {
+function sentByRun(board: Board, run: RunOperation): ReadonlyArray<BoardDelivery> {
   const cause = `run:${run.runId}`;
-  const group = groupOfRun(board, run);
+  const group = entryOfRun(board, run)?.group;
   const ofRun = group === undefined ? {} : { run: group };
   return startsOfRun(board, run).flatMap((id) => {
     const step = boardStep(board, id);
@@ -365,12 +493,19 @@ function sentByRun(board: Board, run: BoardRun): ReadonlyArray<BoardDelivery> {
 
 // R20. A run that sends nothing, or whose deliveries are still on the Board, changes nothing, so
 // the same run asked twice is one run.
-function run(board: Board, operation: BoardRun): Board {
+// R33: a run of a Sub-canvas has its entry in that Sub-canvas's history from when it starts.
+function run(board: Board, operation: RunOperation): Board {
   const sent = sentByRun(board, operation);
   const onBoard = new Set(board.deliveries.map((delivery) => delivery.id));
   if (sent.every((delivery) => onBoard.has(delivery.id))) return board;
   const reached = reachedFrom(board, startsOfRun(board, operation));
-  return send(afresh(board, reached, groupOfRun(board, operation)), sent);
+  const entry = entryOfRun(board, operation);
+  const started = afresh(board, reached, entry?.group);
+  const listed =
+    entry === undefined || historyEntryIndex(started.runs, entry.group, entry.subCanvasId) !== -1
+      ? started
+      : { ...started, runs: [...started.runs, entry] };
+  return send(listed, sent);
 }
 
 function addLine(board: Board, line: BoardLine, carry: boolean): Board {
@@ -426,7 +561,11 @@ export function applyBoardOperation(board: Board, operation: BoardOperation): Bo
       // of its Boxes are T3 threads and stay in T3 Code.
       const subCanvases = board.subCanvases.filter((subCanvas) => subCanvas.id !== operation.id);
       if (subCanvases.length === board.subCanvases.length) return board;
-      let next: Board = { ...board, subCanvases };
+      // R33: its history goes with it.
+      const runs = board.runs.some((entry) => entry.subCanvasId === operation.id)
+        ? board.runs.filter((entry) => entry.subCanvasId !== operation.id)
+        : board.runs;
+      let next: Board = { ...board, subCanvases, runs };
       for (const step of [...board.boxes, ...board.steps]) {
         if (step.subCanvasId === operation.id) next = withoutStep(next, step.id) ?? next;
       }
@@ -437,7 +576,10 @@ export function applyBoardOperation(board: Board, operation: BoardOperation): Bo
     case "box.add": {
       // R9: an OUTPUT is only ever what a turn of the Box's chat produced, never what was sent in.
       // R30: and a Box is of a run only once a run reached it.
-      const { output: _output, run: _run, ...box } = operation.box;
+      const { output: _output, run: _run, ...added } = operation.box;
+      // R32: as in the design, a Box added with no location takes the project of its Sub-canvas.
+      const project = added.location ?? subCanvasProject(board, added.subCanvasId);
+      const box = project === added.location ? added : { ...added, location: project };
       return boardStep(board, box.id) !== undefined ||
         chatIsAnotherBox(board, box.threadId, null) ||
         !membershipIsKnown(board, box.subCanvasId)
@@ -458,11 +600,19 @@ export function applyBoardOperation(board: Board, operation: BoardOperation): Bo
       const { type: _sameType, id: _sameId, ...patch } = operation;
       return updateBox(board, id, (box) => patched(box, boxContentIsSet(box) ? place : patch));
     }
-    case "box.remove":
+    case "box.remove": {
       // Only the Box goes. Its chat is a T3 thread and is not the Board's to remove.
-      return board.boxes.some((box) => box.id === operation.id)
-        ? (withoutStep(board, operation.id) ?? board)
-        : board;
+      const box = board.boxes.find((candidate) => candidate.id === operation.id);
+      if (box === undefined) return board;
+      const removed = withoutStep(board, operation.id) ?? board;
+      // R33, R34: a start a run asked for makes its chat although the Box is gone, so the run's
+      // entry has it. A start that T3 Code refuses takes it out again (`box.releaseStart`).
+      if (box.run === undefined || !startIsAsked(box) || box.startingThreadId === undefined) {
+        return removed;
+      }
+      const runs = withChatKept(removed.runs, box, box.startingThreadId);
+      return runs === removed.runs ? removed : { ...removed, runs };
+    }
     case "box.claimStart": {
       const { type: _type, id, threadId, ...content } = operation;
       return chatIsAnotherBox(board, threadId, id)
@@ -473,22 +623,31 @@ export function applyBoardOperation(board: Board, operation: BoardOperation): Bo
               : { ...box, startingThreadId: threadId },
           );
     }
-    case "box.releaseStart":
-      return updateBox(board, operation.id, (box) => {
+    case "box.releaseStart": {
+      const released = updateBox(board, operation.id, (box) => {
         if (box.startingThreadId !== operation.threadId) return box;
-        const { startingThreadId: _startingThreadId, ...released } = box;
-        return released;
+        const { startingThreadId: _startingThreadId, ...rest } = box;
+        return rest;
       });
-    case "box.setThread":
-      return chatIsAnotherBox(board, operation.threadId, operation.id)
-        ? board
-        : updateBox(board, operation.id, (box) => {
-            const { startingThreadId, ...started } = box;
-            // Only the start the Box asked for makes its chat: a Box that a run started afresh
-            // meanwhile no longer waits for that start.
-            if (box.threadId !== null || startingThreadId !== operation.threadId) return box;
-            return { ...started, threadId: operation.threadId };
-          });
+      // R33: a start that made no chat is in no history, also when a run has since made the Box
+      // let go of it.
+      const runs = withoutChat(released.runs, operation.threadId);
+      return runs === released.runs ? released : { ...released, runs };
+    }
+    case "box.setThread": {
+      if (chatIsAnotherBox(board, operation.threadId, operation.id)) return board;
+      const started = updateBox(board, operation.id, (box) => {
+        const { startingThreadId, ...rest } = box;
+        // Only the start the Box asked for makes its chat: a Box that a run started afresh
+        // meanwhile no longer waits for that start.
+        if (box.threadId !== null || startingThreadId !== operation.threadId) return box;
+        return { ...rest, threadId: operation.threadId };
+      });
+      const box = started.boxes.find((candidate) => candidate.id === operation.id);
+      // R33: a chat a run started is in that run's entry from the moment the Box has it.
+      if (started === board || box === undefined || box.run === undefined) return started;
+      return { ...started, runs: withChatKept(started.runs, box, operation.threadId) };
+    }
     case "box.setOutput": {
       const box = board.boxes.find((candidate) => candidate.id === operation.id);
       if (box === undefined || box.output?.runId === operation.runId) return board;
@@ -757,16 +916,17 @@ function canBeImported(file: BoardSubCanvasFile): boolean {
 }
 
 /**
- * R14: the operations that put a Sub-canvas file on the Board as a new Sub-canvas at `at`, with
- * `location` set on its Boxes. Every id is made anew with `newId`, so the same file can be
- * imported many times, and nothing in the result has run.
+ * R14: the operations that put a Sub-canvas file on the Board as a new Sub-canvas at `at`. With a
+ * `location` the Sub-canvas and its Boxes are there; with null they have none, and the project is
+ * picked in the Sub-canvas's header (R32). Every id is made anew with `newId`, so the same file
+ * can be imported many times, and nothing in the result has run.
  */
 export function importSubCanvasOperations(
   file: BoardSubCanvasFile,
   options: {
     readonly subCanvasId: BoardSubCanvasId;
     readonly at: { readonly x: number; readonly y: number };
-    readonly location: ProjectId;
+    readonly location: ProjectId | null;
     readonly newId: () => string;
   },
 ): ReadonlyArray<BoardEditOperation> {
@@ -794,6 +954,7 @@ export function importSubCanvasOperations(
         width: file.width,
         height: file.height,
         colour: file.colour,
+        ...(location === null ? {} : { location }),
       },
     },
     ...file.boxes.map((box): BoardEditOperation => ({

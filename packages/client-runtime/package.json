@@ -234,6 +234,7 @@
     "./board/box": "./src/board/boardBox.logic.ts",
     "./board/overlay": "./src/board/boardOverlay.logic.ts",
     "./board/lines": "./src/board/boardLines.logic.ts",
+    "./board/runs": "./src/board/boardRuns.logic.ts",
     "./state/source-control": "./src/state/sourceControl.ts",
     "./state/terminal": "./src/state/terminal.ts",
     "./state/threads": "./src/state/threads.ts",

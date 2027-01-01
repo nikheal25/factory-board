@@ -3,6 +3,8 @@ import {
   type Board,
   type BoardBox,
   BoardBoxId,
+  type BoardChatUsage,
+  type BoardChatUsageStreamItem,
   type BoardEditOperation,
   BoardSubCanvasId,
 } from "@t3tools/contracts/board";
@@ -278,6 +280,47 @@ export function boxChatUsage(
     toolUses: tokens.toolUses ?? reported?.toolUses ?? null,
     durationMs: tokens.durationMs ?? reported?.durationMs ?? null,
   };
+}
+
+/** R35: no usage is held: the subscription has sent nothing yet. */
+export const NO_BOX_CHAT_USAGE: ReadonlyArray<BoardChatUsage> = [];
+
+/**
+ * R35: folds what the usage subscription sends into the usage a client holds for a chat, one
+ * entry for each provider thread. A snapshot replaces it, which is also what a reconnect sends
+ * first; a change replaces the entry of its provider thread. Nothing is asked for again.
+ */
+export function reduceBoxChatUsage(
+  held: ReadonlyArray<BoardChatUsage>,
+  item: BoardChatUsageStreamItem,
+): ReadonlyArray<BoardChatUsage> {
+  if (item.type === "snapshot") return item.usage;
+  const index = held.findIndex((usage) => usage.providerThreadId === item.usage.providerThreadId);
+  if (index === -1) return [...held, item.usage];
+  const next = held.slice();
+  next[index] = item.usage;
+  return next;
+}
+
+/**
+ * R35: the Box's numbers from the usage the subscription keeps current, under the same rule as
+ * `boxChatUsage`. Pass the chat's active provider thread, from its live thread shell.
+ */
+export function boxLiveChatUsage(
+  usage: ReadonlyArray<BoardChatUsage>,
+  activeProviderThreadId: OrchestrationV2ProviderThread["id"] | null,
+): BoxChatUsage | null {
+  return boxChatUsage(
+    usage.map(({ providerThreadId, contextUsage, updatedAt }) => ({
+      id: providerThreadId,
+      contextUsage,
+      updatedAt,
+    })),
+    usage.flatMap(({ providerThreadId, tokenUsage }) =>
+      tokenUsage === null ? [] : [{ providerThreadId, tokenUsage }],
+    ),
+    activeProviderThreadId,
+  );
 }
 
 /** How long the chat's latest turn took, once it has finished. Null while it runs or before any. */

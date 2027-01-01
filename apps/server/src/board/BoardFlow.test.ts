@@ -73,6 +73,7 @@ const layerT3 = (t3: T3) =>
     Layer.succeed(
       BoardChatReader.BoardChatReader,
       BoardChatReader.BoardChatReader.of({
+        usage: () => Stream.empty,
         read: (threadId) =>
           Effect.succeed(
             t3.chats.has(threadId)
@@ -543,6 +544,49 @@ describe("BoardFlow", () => {
         [true],
       );
     }).pipe(Effect.provide(layerState)),
+  );
+
+  it.effect(
+    "R32: a start that is asked of T3 Code again is asked with the project its chat is in, not the one picked since",
+    () =>
+      Effect.gen(function* () {
+        const t3 = yield* makeT3;
+        t3.launchAnswers = false;
+        const ci = BoardSubCanvasId.make("ci");
+        const subCanvas = { id: ci, name: "CI", x: 0, y: 0, width: 600, height: 400, colour: null };
+
+        const first = yield* serving(
+          t3,
+          Effect.gen(function* () {
+            yield* apply([
+              { type: "subCanvas.add", subCanvas },
+              { type: "box.add", box: { ...box("scan", "Scan the repo", null), subCanvasId: ci } },
+              { type: "step.run", id: BoardStepId.make("scan"), runId: "one" },
+            ]);
+            const launch = yield* Queue.take(t3.launched);
+            const threadId = launch.threadId ?? assert.fail("the launch names no chat");
+            // T3 Code has the chat before it answered, and the owner picks another project.
+            t3.chats.set(threadId, []);
+            yield* apply([
+              { type: "box.setThread", id: BoardBoxId.make("scan"), threadId },
+              { type: "subCanvas.update", id: ci, location: ProjectId.make("project-2") },
+            ]);
+            return launch;
+          }),
+        );
+
+        t3.launchAnswers = true;
+        yield* Queue.clear(t3.launched);
+        const [again, board] = yield* serving(
+          t3,
+          Effect.all([Queue.take(t3.launched), boardWhen((now) => now.deliveries.length === 0)]),
+        );
+
+        assert.strictEqual(find(board, "scan")?.location, "project-2");
+        assert.strictEqual(first.projectId, location);
+        assert.strictEqual(again.commandId, first.commandId);
+        assert.strictEqual(again.projectId, location);
+      }).pipe(Effect.provide(layerState)),
   );
 
   it.effect("R7: a Box's chat starts with the access the Box was given", () =>

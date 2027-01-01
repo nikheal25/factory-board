@@ -1,5 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
-import { boxCanStart, boxChatUsage, boxFinishedRunMs } from "@t3tools/client-runtime/board/box";
+import {
+  boxCanStart,
+  boxFinishedRunMs,
+  boxLiveChatUsage,
+  NO_BOX_CHAT_USAGE,
+} from "@t3tools/client-runtime/board/box";
 import { BOARD_BOX_SIZE } from "@t3tools/client-runtime/board/canvas";
 import { stepName } from "@t3tools/client-runtime/board/lines";
 import { secondTick, toServerClock } from "@t3tools/client-runtime/clock";
@@ -14,11 +19,12 @@ import {
   workingDurationShownMs,
 } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import type { BoardBox, BoardBoxId, BoardDelivery } from "@t3tools/contracts/board";
+import type { BoardBox, BoardBoxId, BoardChatUsage, BoardDelivery } from "@t3tools/contracts/board";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { formatCount, formatUsd } from "@t3tools/shared/usageFormat";
 import { useNavigate } from "@tanstack/react-router";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { T, useGT, useMessages } from "gt-react";
 import { PencilIcon, PlayIcon, RotateCwIcon, Trash2Icon } from "lucide-react";
 import { memo, type ReactNode, useSyncExternalStore } from "react";
@@ -30,7 +36,6 @@ import { cn } from "../../lib/utils";
 import { visibleClock } from "../../lib/visibleClock";
 import { boardEnvironment } from "../../state/board";
 import { useProject, useQuietThreadShell } from "../../state/entities";
-import { useEnvironmentQueryData } from "../../state/query";
 import { providersIgnoringCheckedAtAtom } from "../../state/server";
 import { textDirection } from "../../textDirection";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -50,9 +55,10 @@ import { useRunBoard, useStepMove } from "./useBoardSteps";
 /**
  * R13: the chat's status in T3 Code's own words, from the same rule the left-hand list uses
  * (`resolveThreadStatusPill` in apps/web/src/components/Sidebar.logic.ts). Like the list, it
- * shows nothing for a chat that is at rest and has been read.
+ * shows nothing for a chat that is at rest and has been read. R33: a Sub-canvas's history draws
+ * it beside each chat too.
  */
-function BoxChatStatus({ shell }: { readonly shell: ThreadShell }) {
+export function BoxChatStatus({ shell }: { readonly shell: ThreadShell }) {
   const m = useMessages();
   const localLastVisitedAt = useUiStateStore(
     (state) =>
@@ -136,25 +142,25 @@ function BoxNoNumbers() {
   );
 }
 
+const selectChatUsage = (
+  result: AsyncResult.AsyncResult<ReadonlyArray<BoardChatUsage>, unknown>,
+): ReadonlyArray<BoardChatUsage> => AsyncResult.getOrElse(result, () => NO_BOX_CHAT_USAGE);
+
+// R35: the numbers are what the server's usage subscription last sent (`boardEnvironment.chatUsage`).
+// This component alone redraws when one arrives; the Box around it and the Board do not.
 function BoxLiveNumbers({ shell }: { readonly shell: ThreadShell }) {
   const gt = useGT();
   const m = useMessages();
   const locale = useFormattingLocale();
   const none = gt`–`;
-  const projection = useEnvironmentQueryData(
+  const held = useAtomValue(
     boardEnvironment.chatUsage({
       environmentId: shell.environmentId,
-      input: { threadId: shell.id, fields: ["providerThreads", "providerTurns"] },
+      input: { threadId: shell.id },
     }),
+    selectChatUsage,
   );
-  const usage =
-    projection === null
-      ? null
-      : boxChatUsage(
-          projection.providerThreads,
-          projection.providerTurns,
-          shell.activeProviderThreadId,
-        );
+  const usage = boxLiveChatUsage(held, shell.activeProviderThreadId);
   const workingSince = resolveThreadWorkingStartedAt(shell);
   const workingSinceMs = workingSince === null ? Number.NaN : Date.parse(workingSince);
   const finishedMs = boxFinishedRunMs(shell.latestRun) ?? usage?.durationMs ?? null;

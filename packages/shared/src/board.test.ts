@@ -21,12 +21,15 @@ import {
   applyBoardOperations,
   EMPTY_BOARD,
   BOARD_THREAD_GROUP,
+  boxChatIsKept,
   exportSubCanvas,
   importSubCanvasOperations,
   isBoardGroup,
   readSubCanvasFile,
   boardRunGroup,
   stepsRunReaches,
+  subCanvasProject,
+  withHistoryOfBoxes,
 } from "./board.ts";
 
 const subCanvas = (id: string, overrides: Partial<BoardSubCanvas> = {}): BoardSubCanvas => ({
@@ -1024,6 +1027,364 @@ describe("running", () => {
       expect(added.boxes).toEqual([box("new")]);
     });
   });
+
+  describe("R32: the project of a Sub-canvas is picked for the Sub-canvas", () => {
+    const alpha = ProjectId.make("alpha");
+    const beta = ProjectId.make("beta");
+    const pick = (onBoard: Board, location: ProjectId) =>
+      applyBoardOperation(onBoard, { type: "subCanvas.update", id: ci.id, location });
+    const locationOf = (onBoard: Board, id: string) =>
+      onBoard.boxes.find((entry) => entry.id === id)?.location;
+
+    it("R32: picking a project puts the Sub-canvas and every Box of it there, and no other Box", () => {
+      const mixed = flow(
+        [
+          box("build", { ...inCi, location: alpha }),
+          box("test", inCi),
+          box("loose", { location: alpha }),
+        ],
+        [],
+        [],
+        [ci],
+      );
+
+      const picked = pick(mixed, beta);
+
+      expect(picked.subCanvases).toEqual([{ ...ci, location: beta }]);
+      expect(locationOf(picked, "build")).toBe(beta);
+      expect(locationOf(picked, "test")).toBe(beta);
+      expect(locationOf(picked, "loose")).toBe(alpha);
+    });
+
+    it("R32: a Box that has its chat is put there too, for the chat it starts next", () => {
+      const ran = flow(
+        [box("build", { ...inCi, location: alpha, threadId: ThreadId.make("thread-1") })],
+        [],
+        [],
+        [ci],
+      );
+
+      expect(locationOf(pick(ran, beta), "build")).toBe(beta);
+    });
+
+    it("R32: a Box whose start is asked for keeps the location it was asked with", () => {
+      const starting = flow(
+        [box("build", { ...inCi, location: alpha, startingThreadId: ThreadId.make("thread-1") })],
+        [],
+        [],
+        [ci],
+      );
+
+      expect(locationOf(pick(starting, beta), "build")).toBe(alpha);
+    });
+
+    it("R32: picking the project the Sub-canvas has still puts a Box of another project there", () => {
+      const own = flow(
+        [box("build", { ...inCi, location: alpha })],
+        [],
+        [],
+        [{ ...ci, location: beta }],
+      );
+
+      const picked = pick(own, beta);
+
+      expect(locationOf(picked, "build")).toBe(beta);
+      expect(pick(picked, beta)).toBe(picked);
+    });
+
+    it("R32: a Box added with no location takes the project of its Sub-canvas", () => {
+      const own = flow([], [], [], [{ ...ci, location: beta }]);
+      const add = (entry: BoardBox) => applyBoardOperation(own, { type: "box.add", box: entry });
+
+      expect(add(box("new", inCi)).boxes).toEqual([box("new", { ...inCi, location: beta })]);
+      expect(add(box("new", { ...inCi, location: alpha })).boxes[0]?.location).toBe(alpha);
+      expect(add(box("new")).boxes[0]?.location).toBeNull();
+    });
+
+    it("R32: the project of a Sub-canvas is the one picked for it, else the one its Boxes are in", () => {
+      const inAlpha = box("build", { ...inCi, location: alpha });
+      const picked = flow([inAlpha], [], [], [{ ...ci, location: beta }]);
+      const stored = flow([inAlpha, box("test", inCi)], [], [], [ci]);
+      const several = flow([inAlpha, box("test", { ...inCi, location: beta })], [], [], [ci]);
+
+      expect(subCanvasProject(picked, ci.id)).toBe(beta);
+      expect(subCanvasProject(stored, ci.id)).toBe(alpha);
+      expect(subCanvasProject(several, ci.id)).toBeNull();
+      expect(subCanvasProject(flow([], [], [], [ci]), ci.id)).toBeNull();
+      expect(subCanvasProject(picked, null)).toBeNull();
+    });
+
+    it("R32: a Box added to a Sub-canvas with no project of its own takes the one its Boxes are in", () => {
+      const stored = flow([box("build", { ...inCi, location: alpha })], [], [], [ci]);
+
+      const added = applyBoardOperation(stored, { type: "box.add", box: box("new", inCi) });
+
+      expect(added.boxes[1]?.location).toBe(alpha);
+    });
+  });
+
+  describe("R33: each Sub-canvas keeps its history, one entry for each run", () => {
+    const named = subCanvas("ci", { name: "Release train" });
+    const onBoard = flow(
+      [box("build", { ...inCi, ...ready }), box("test", { ...inCi, ...ready })],
+      [start("start", ci.id)],
+      [line("l1", "start", "build"), line("l2", "build", "test")],
+      [named],
+    );
+    const runOf = (on: Board, run: string) =>
+      applyBoardOperation(on, { type: "subCanvas.run", id: ci.id, runId: run, at: "1 Jan 14:05" });
+    const group = (run: string) => ({
+      id: `factory-board-run-${run}`,
+      name: "Release train · run 1 Jan 14:05",
+    });
+    const started = (on: Board, id: string, thread: string) =>
+      applyBoardOperations(on, [
+        {
+          type: "box.claimStart",
+          id: BoardBoxId.make(id),
+          threadId: ThreadId.make(thread),
+          ...ready,
+        },
+        { type: "box.setThread", id: BoardBoxId.make(id), threadId: ThreadId.make(thread) },
+      ]).board;
+    const chat = (id: string, thread: string) => ({
+      boxId: BoardBoxId.make(id),
+      threadId: ThreadId.make(thread),
+    });
+
+    it("R33: a run is one entry of its Sub-canvas from when it starts, and only one", () => {
+      const run = runOf(onBoard, "a");
+
+      expect(run.runs).toEqual([{ group: group("a"), subCanvasId: ci.id, chats: [] }]);
+      // The same run asked again once what it sent has been taken: still its one entry.
+      expect(runOf({ ...run, deliveries: [] }, "a").runs).toBe(run.runs);
+    });
+
+    it("R33: a chat the run starts is in the run's entry, once, under the Box it is the chat of", () => {
+      const first = started(runOf(onBoard, "a"), "build", "thread-1");
+      const both = started(first, "test", "thread-2");
+
+      expect(both.runs).toEqual([
+        {
+          group: group("a"),
+          subCanvasId: ci.id,
+          chats: [chat("build", "thread-1"), chat("test", "thread-2")],
+        },
+      ]);
+    });
+
+    it("R33: older runs stay, oldest first, each with its own chats", () => {
+      const first = started(runOf(onBoard, "a"), "build", "thread-1");
+      const second = started(runOf(first, "b"), "build", "thread-2");
+
+      expect(second.runs.map((entry) => [entry.group.id, entry.chats])).toEqual([
+        ["factory-board-run-a", [chat("build", "thread-1")]],
+        ["factory-board-run-b", [chat("build", "thread-2")]],
+      ]);
+    });
+
+    it("R33: a chat of a Box in another Sub-canvas is in the entry of the run that reached it", () => {
+      const docs = subCanvas("docs");
+      const across = flow(
+        [box("build", { ...inCi, ...ready }), box("notes", { subCanvasId: docs.id, ...ready })],
+        [start("start", ci.id)],
+        [line("l1", "start", "build"), line("l2", "build", "notes")],
+        [named, docs],
+      );
+
+      const ran = started(runOf(across, "a"), "notes", "thread-9");
+
+      expect(ran.runs).toEqual([
+        { group: group("a"), subCanvasId: ci.id, chats: [chat("notes", "thread-9")] },
+      ]);
+    });
+
+    it("R33: a chat no run started is kept with its Sub-canvas when a run makes its Box let go", () => {
+      const byHand = started(onBoard, "build", "thread-0");
+      expect(byHand.runs).toEqual([]);
+
+      const run = runOf(byHand, "a");
+
+      expect(run.runs).toEqual([
+        { group: BOARD_THREAD_GROUP, subCanvasId: ci.id, chats: [chat("build", "thread-0")] },
+        { group: group("a"), subCanvasId: ci.id, chats: [] },
+      ]);
+    });
+
+    it("R33: a start that made no chat is in no history", () => {
+      const asked = applyBoardOperation(runOf(onBoard, "a"), {
+        type: "box.claimStart",
+        id: BoardBoxId.make("build"),
+        threadId: ThreadId.make("thread-1"),
+        ...ready,
+      });
+      const next = runOf(asked, "b");
+      expect(next.runs[0]?.chats).toEqual([chat("build", "thread-1")]);
+
+      const released = applyBoardOperation(next, {
+        type: "box.releaseStart",
+        id: BoardBoxId.make("build"),
+        threadId: ThreadId.make("thread-1"),
+      });
+
+      expect(released.runs.map((entry) => entry.chats)).toEqual([[], []]);
+    });
+
+    it("R33: one chat is in one entry, also when it is dropped back onto a Box and run again", () => {
+      const first = started(runOf(onBoard, "a"), "build", "thread-1");
+      const second = started(runOf(first, "b"), "build", "thread-2");
+      const droppedBack = applyBoardOperation(second, {
+        type: "box.add",
+        box: box("again", { ...inCi, ...ready, threadId: ThreadId.make("thread-1") }),
+      });
+
+      const third = runOf(droppedBack, "c");
+
+      expect(third.runs.map((entry) => [entry.group.id, entry.chats])).toEqual([
+        ["factory-board-run-a", [chat("build", "thread-1")]],
+        ["factory-board-run-b", [chat("build", "thread-2")]],
+        ["factory-board-run-c", []],
+      ]);
+    });
+
+    it("R33: the chats no run started have an entry only while there is one of them", () => {
+      const asked = applyBoardOperation(onBoard, {
+        type: "box.claimStart",
+        id: BoardBoxId.make("build"),
+        threadId: ThreadId.make("thread-0"),
+        ...ready,
+      });
+      const run = runOf(asked, "a");
+      expect(run.runs.map((entry) => entry.group.id)).toEqual([
+        BOARD_THREAD_GROUP.id,
+        "factory-board-run-a",
+      ]);
+
+      const released = applyBoardOperation(run, {
+        type: "box.releaseStart",
+        id: BoardBoxId.make("build"),
+        threadId: ThreadId.make("thread-0"),
+      });
+
+      expect(released.runs).toEqual([{ group: group("a"), subCanvasId: ci.id, chats: [] }]);
+    });
+
+    it("R33: a start a run asked for stays in the run's entry when its Box is removed", () => {
+      const asked = applyBoardOperation(runOf(onBoard, "a"), {
+        type: "box.claimStart",
+        id: BoardBoxId.make("build"),
+        threadId: ThreadId.make("thread-1"),
+        ...ready,
+      });
+
+      const removed = applyBoardOperation(asked, {
+        type: "box.remove",
+        id: BoardBoxId.make("build"),
+      });
+
+      expect(removed.runs[0]?.chats).toEqual([chat("build", "thread-1")]);
+      // T3 Code refused that start: no chat was made, so none is listed.
+      const released = applyBoardOperation(removed, {
+        type: "box.releaseStart",
+        id: BoardBoxId.make("build"),
+        threadId: ThreadId.make("thread-1"),
+      });
+      expect(released.runs[0]?.chats).toEqual([]);
+    });
+
+    it("R33: a chat has a history to be in when its Box is in a Sub-canvas or its run has an entry", () => {
+      const run = runOf(onBoard, "a");
+
+      expect(boxChatIsKept([], box("build", inCi))).toBe(true);
+      expect(boxChatIsKept(run.runs, box("loose"))).toBe(false);
+      expect(boxChatIsKept(run.runs, box("loose", { run: group("a") }))).toBe(true);
+      expect(boxChatIsKept(run.runs, box("loose", { run: group("z") }))).toBe(false);
+    });
+
+    it("R33: the history of a Sub-canvas goes when the Sub-canvas is removed, and no other", () => {
+      const docs = subCanvas("docs");
+      const kept = { group: group("z"), subCanvasId: docs.id, chats: [] };
+      const ran = { ...runOf({ ...onBoard, subCanvases: [named, docs] }, "a"), runs: [kept] };
+      const both = runOf(ran, "a");
+
+      const removed = applyBoardOperation(both, { type: "subCanvas.remove", id: ci.id });
+
+      expect(removed.runs).toEqual([kept]);
+    });
+
+    it("R33: a Board stored before its history was kept gets the runs its Boxes are of", () => {
+      const before = flow(
+        [
+          box("build", { ...inCi, run: group("a"), threadId: ThreadId.make("thread-1") }),
+          box("test", { ...inCi, run: group("a"), threadId: ThreadId.make("thread-2") }),
+          box("idle", { ...inCi, run: group("a") }),
+          box("loose", { threadId: ThreadId.make("thread-3") }),
+        ],
+        [],
+        [],
+        [named],
+      );
+
+      const read = withHistoryOfBoxes(before);
+
+      expect(read.runs).toEqual([
+        {
+          group: group("a"),
+          subCanvasId: ci.id,
+          chats: [chat("build", "thread-1"), chat("test", "thread-2")],
+        },
+      ]);
+      expect(withHistoryOfBoxes(read)).toBe(read);
+    });
+  });
+
+  describe("R34: every live run stays on the Board", () => {
+    const onBoard = flow(
+      [box("build", { ...inCi, ...ready })],
+      [start("start", ci.id)],
+      [line("l1", "start", "build")],
+      [ci],
+    );
+    const runOf = (on: Board, run: string) =>
+      applyBoardOperation(on, { type: "subCanvas.run", id: ci.id, runId: run });
+    const started = (on: Board, thread: string) =>
+      applyBoardOperations(on, [
+        {
+          type: "box.claimStart",
+          id: BoardBoxId.make("build"),
+          threadId: ThreadId.make(thread),
+          ...ready,
+        },
+        { type: "box.setThread", id: BoardBoxId.make("build"), threadId: ThreadId.make(thread) },
+      ]).board;
+
+    it("R34: a second run leaves the chat of the first run on the Board, in the first run's entry", () => {
+      const first = started(runOf(onBoard, "a"), "thread-1");
+      const second = started(runOf(first, "b"), "thread-2");
+
+      expect(second.boxes[0]?.threadId).toBe("thread-2");
+      expect(second.runs.map((entry) => entry.chats.map((chat) => chat.threadId))).toEqual([
+        ["thread-1"],
+        ["thread-2"],
+      ]);
+    });
+
+    it("R34: a chat whose start was still asked for when the next run began is kept too", () => {
+      const asked = applyBoardOperation(runOf(onBoard, "a"), {
+        type: "box.claimStart",
+        id: BoardBoxId.make("build"),
+        threadId: ThreadId.make("thread-1"),
+        ...ready,
+      });
+
+      const second = runOf(asked, "b");
+
+      expect(second.runs.map((entry) => entry.chats.map((chat) => chat.threadId))).toEqual([
+        ["thread-1"],
+        [],
+      ]);
+    });
+  });
 });
 
 describe("a Sub-canvas and its steps", () => {
@@ -1149,7 +1510,7 @@ describe("export and import", () => {
   );
   const file = exportSubCanvas(ran, ci.id);
   let next = 0;
-  const imported = (location: string) => {
+  const imported = (location: string | null) => {
     next = 0;
     if (file === null) return EMPTY_BOARD;
     return applyBoardOperations(
@@ -1157,7 +1518,7 @@ describe("export and import", () => {
       importSubCanvasOperations(file, {
         subCanvasId: BoardSubCanvasId.make("copy"),
         at: { x: 1000, y: 0 },
-        location: ProjectId.make(location),
+        location: location === null ? null : ProjectId.make(location),
         newId: () => `new-${next++}`,
       }),
     ).board;
@@ -1182,7 +1543,9 @@ describe("export and import", () => {
   it("R14: importing recreates every Box, Check, Human approval, Start and Line", () => {
     const board = imported("project-2");
 
-    expect(board.subCanvases).toEqual([{ ...ci, id: "copy", x: 1000, y: 0 }]);
+    expect(board.subCanvases).toEqual([
+      { ...ci, id: "copy", x: 1000, y: 0, location: "project-2" },
+    ]);
     expect(board.boxes.map((entry) => [entry.prompt, entry.x, entry.y, entry.subCanvasId])).toEqual(
       [
         ["Make the change", 1020, 60, "copy"],
@@ -1208,6 +1571,21 @@ describe("export and import", () => {
     );
     expect(board.steps.some((step) => step.kind === "humanApproval" && step.approved)).toBe(false);
     expect(board.deliveries).toEqual([]);
+  });
+
+  it("R32: imported with no location, the Sub-canvas and its Boxes have none until one is picked", () => {
+    const board = imported(null);
+
+    expect(board.subCanvases).toEqual([{ ...ci, id: "copy", x: 1000, y: 0 }]);
+    expect(board.boxes.every((entry) => entry.location === null)).toBe(true);
+
+    const picked = applyBoardOperation(board, {
+      type: "subCanvas.update",
+      id: BoardSubCanvasId.make("copy"),
+      location: ProjectId.make("project-3"),
+    });
+
+    expect(picked.boxes.every((entry) => entry.location === "project-3")).toBe(true);
   });
 
   it("R14: a file that was exported is read back as the same Sub-canvas", () => {

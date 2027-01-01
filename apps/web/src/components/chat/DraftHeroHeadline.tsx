@@ -222,7 +222,10 @@ export function DraftHeroHeadline({
               onClick={() =>
                 void startScratch().then((started) => {
                   if (started) {
-                    document.querySelector<HTMLElement>("[data-draft-project-trigger]")?.focus();
+                    // The Board draws this picker too, and is inert under the page a Box is written in.
+                    document
+                      .querySelector<HTMLElement>("[data-draft-project-trigger]:not([inert] *)")
+                      ?.focus();
                   }
                 })
               }
@@ -282,7 +285,8 @@ export function DraftHeroHeadline({
   );
 }
 
-function DraftHeroProjectPicker({
+/** The project dropdown of the new-chat page. The Board draws it in a Sub-canvas's header. */
+export function DraftHeroProjectPicker({
   pickableGroups,
   activeProjectRef,
   activeProjectKey,
