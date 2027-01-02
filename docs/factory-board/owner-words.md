@@ -1,6 +1,6 @@
 # Owner's words
 
-These are Nick's own statements about this project, in the order he made them (29 and 30 December 2026). Only spelling and grammar have been cleaned. Nothing has been added.
+These are Nick's own statements about this project, in the order he made them (29 December 2026 to 2 January 2027). Only spelling and grammar have been cleaned. Nothing has been added to his words. The lines that say when he said something, or what he was asked or told before it, are the session's notes. A longer note of the session says so itself.
 
 **This file is the authority.** It outranks `spec.md`, every ticket and the POC. If anything conflicts with it, this file wins. If something is not written here, it is not a requirement.
 
@@ -192,7 +192,7 @@ Runs:
 - "No new implementation allowed. Tell me if that is possible or not. Only minimal or smallest changes that are legit are allowed."
 - "Yes of course that is needed. But tell me how you will show the runs. And yes, we are calling it runs."
 
-What he was then told, and answered "Ok. Implement it." to:
+What he was then told, and answered "Ok. Implement it." to (the list is the session's words, the answer is his):
 
 - Each run of a sub-canvas is its own T3 Code thread group in the left-hand list, named by the sub-canvas and when the run started, for example "Walk test · run 1 Jan 15:40".
 - Every chat the run starts is in that group, also one it reaches later through a Line or an approval, and also a Box in another sub-canvas that a Line leads to.
@@ -205,7 +205,7 @@ The second review (26 items, pasted by him as "Factory Board review: issues only
 - "Fix it all."
 - "Ok. Implement it. Also address the feedbacks. Run the reviews and find the issues. Use Opus subagent for it. This is not sustainable for me to find bugs and fix them. This is the final pass. Run as long as you like. Final outcome I want a proper PR with video recording. That will be the last thing you will do once all the changes were done."
 
-What he was told of the review before he said "fix it all": real and worth fixing are items 1, 4 to 11, 15 and 20; his call are 2 (a Human approval while Workflows is off) and 3 (one click removes a Box); not legit under his rules, so left, are 13, 16 to 19 and 21 to 26; not checked were 12 and 14.
+What he was told of the review before he said "fix it all": real and worth fixing are items 1, 4 to 11, 15 and 20; his call are 2 (a Human approval while Workflows is off) and 3 (one click removes a Box); not legit under his rules, so left, are 13, 16 to 19 and 21 to 26; not checked were 12 and 14. This note is the session's, not his words.
 
 ## 18. The project dropdown, the history of a sub-canvas, and live runs (1 January 2027, after ticket 04 was merged)
 
@@ -252,7 +252,7 @@ Said when the new session asked him the first of the ticket's four questions (wh
 
 - "No question." "What are you doing?" "What are you talking, beta, gamma?"
 
-He gave no answer to any of the four, so none is recorded as his. Each is settled by what T3 Code itself does and, where T3 Code does not say, by the design. One of them departs from the design. Ticket 06 says how each was settled under "Answer", and each stays his to overrule.
+He gave no answer to any of the four, so none is recorded as his. Each is settled by what T3 Code itself does and, where T3 Code does not say, by the design. One of them departs from the design. Ticket 06 says how each was settled under "Answer", and each stays his to overrule. This note is the session's, not his words.
 
 ## 19. Hooks that start a sub-canvas by themselves (1 and 2 January 2027)
 
@@ -320,3 +320,62 @@ How that is read: no chat runs in between. The steps start at once, and T3 Code'
 Asked which repository the real pull request of the proof may be opened in:
 
 - "This PR. When you create a PR then I want it to be fired. Also I will have one more sub-canvas that will monitor issues on all of my repos or some of my repos. I will use this canvas for that."
+
+## 20. Triggers, not hooks (2 January 2027, after the pull request of ticket 07 was opened)
+
+Said after pull request 6 was opened and he used the Board on his own T3 Code. The spelling is corrected; the words are his.
+
+The pull request:
+
+- "Why does the PR not have a video? Add the video there."
+- "Add a rule in the .claude folder that any time a PR is created, that time the agent should get the instruction for adding the video."
+- "Once the PR is created do not do anything. That is all."
+- "Make sure all changes from local are there. The .claude folder has a setting and a hook there. That should also go into the PR."
+- "There should be 0 things in git diff."
+- "Do not keep making gh use. Create the PR and stop."
+- "0 reason for you to open the PR in the browser."
+
+Where the example is:
+
+- "Why did you not create the trigger for the PR on my local T3? Create that. That is how we will test."
+
+The name, and the types:
+
+- "Why are we calling it a hook? Is that the right word? Is it actually a hook of T3 or not?"
+- "You also have a hook for cron etc. That is not a hook."
+- "Why do all of them have the same box and are called a hook? Nothing makes sense. There are events for a PR, and then there are cron jobs etc. What are T3 components and what are not? We cannot mix them all."
+- "We need it to be trigger and have different trigger types. We cannot combine them all together."
+- "Also we need flexibility. Like bash and cron, which are user-doable: they must be powerful and custom." He typed "poero and custon"; "powerful and custom" is the session's reading of it.
+
+His order of work:
+
+- "Fix all your faults. Once that is done, make all the changes that we talked about. Once that is done, 'App review cycle': update this one. This one needs to be a hook for this repo. Whenever a git commit command is done, this workflow should start on my T3. And the workflow will remain as it is."
+- "Fix end to end, then fan out Opus subagents for review."
+- "Review each and every component. Like a button etc., to every small item."
+- "Currently a sub-graph has no id. I cannot tell you which sub-graph etc."
+- "Even buttons are not up to the T3 standard."
+- "Review each and every component. Like the smallest UX issue to the biggest function thing."
+
+Said later the same day, while the rework was in a separate worktree and his own T3 Code showed none of it:
+
+- "Stop using worktree etc. Finish the change."
+- "Do all of them and run 10 reviews."
+- "Once you are done, we will have many triggers and workflows on local (sub-graphs) for my own PR reviews."
+- "Your job is not to make fluff but add useful things."
+
+On the code itself:
+
+- "Re-check your code for anti-patterns and BS that you might have added. No hardcoding values in random places."
+- "Check the standard of the rest of T3 Code and follow as exactly as you can."
+- "You have added lots of comments in the code that are inline, as well as hardcoded values. That is not allowed."
+- "Mock tests must be removed. All tests must be useful and good. No BS tests."
+- "Also add as many negative tests as well as edge-case tests as possible. Fan out subagents for that. Do many things in parallel."
+
+On rules for agents:
+
+- "If you see an agent messing up, make a rule for that and put the rule in the .claude folder."
+- "Keep making rules in the .claude folder with proper namespaces, as well as use a proper selector for rules."
+
+How that is kept: the rules are files under `.claude/rules/`, in a folder for their subject, each naming the files it applies to. This is the session's doing, not his words.
+
+What he was told before he gave that order, and did not object to: the word "Hook" goes and the step is called a Trigger, T3 Code's own word. Add shows types and not one mixed list, each with its own form and its own look: Webhook, Schedule and Workflow, which are T3 Code's, and Custom, which is what a person writes (a command for any script, a crontab line, or a workflow file of their own). A Box names a value of what started its run as `${trigger.…}`. This note is the session's, not his words.
