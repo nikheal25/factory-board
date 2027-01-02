@@ -155,7 +155,7 @@ Built on `board/07-hooks-that-start-a-sub-canvas`. The pull request walks the "D
 
 **The example (R44)**
 
-The pull request of this ticket, number 6, was opened on 2 January 2027 at 13:11:52. T3 Code's workflow trigger saw it, and the "New PR" Hook fired by itself within 52 seconds. Its Line led to a Box with a real Claude agent (Haiku 5.5), which got the pull request's link and title from `${hook.body.url}` and `${hook.body.title}`, read it with `gh`, wrote six points, drew them as a PNG and sent that image through the Slack connector a Claude chat in T3 Code already has. It arrived in the owner's Slack at 13:13:53. Nothing was written for Slack. When he was asked which chat, he named none, so it went to his own direct messages, where only he sees it. The agent ran in a clone of the repository made for the test, on a dev server with a home of its own.
+The pull request of this ticket, number 6, was opened on 2 January 2027 at 13:11:52. T3 Code's workflow trigger saw it, and the "New PR" Hook fired by itself less than a minute later. Its Line led to a Box with a real Claude agent (Haiku 5.5), which got the pull request's link and title from `${hook.body.url}` and `${hook.body.title}`, read it with `gh`, wrote six points, drew them as a PNG and sent that image through the Slack connector a Claude chat in T3 Code already has. It arrived in the owner's Slack at 13:13:53. Nothing was written for Slack. When he was asked which chat, he named none, so it went to his own direct messages, where only he sees it. The agent ran in a clone of the repository made for the test, on a dev server with a home of its own.
 
 **What the owner answered (R40 to R45)**
 
