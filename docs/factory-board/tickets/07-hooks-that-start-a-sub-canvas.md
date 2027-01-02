@@ -1,7 +1,7 @@
 # 07 Hooks that start a sub-canvas by themselves
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 06. It changes the header of a sub-canvas, its history and how live runs are shown.
 
 One ticket for everything the owner said about hooks. Work this ticket and no other.
@@ -148,3 +148,38 @@ Ask them before building those parts. The rest does not wait for them.
 The project's standards for the Factory Board apply, all of them. One ticket, one branch, one pull request into `main` of the owner's fork, with the features shown as videos. Open it and stop. Do not merge.
 
 When done, follow the tracker rule of the map: append `## Answer`, set `Status: resolved`, and add one line under "Decisions so far". If the owner's words and T3 Code's own behaviour do not settle something, set `Status: blocked-on-owner`, write one plain question with one example, and stop.
+
+## Answer
+
+Built on `board/07-hooks-that-start-a-sub-canvas`. The pull request walks the "Done when" list, shows the flows as videos, and names every T3 Code component on the screen.
+
+**The example (R44)**
+
+The pull request of this ticket, number 6, was opened on 2 January 2027 at 13:11:52. T3 Code's workflow trigger saw it, and the "New PR" Hook fired by itself within 52 seconds. Its Line led to a Box with a real Claude agent (Haiku 5.5), which got the pull request's link and title from `${hook.body.url}` and `${hook.body.title}`, read it with `gh`, wrote six points, drew them as a PNG and sent that image through the Slack connector a Claude chat in T3 Code already has. It arrived in the owner's Slack at 13:13:53. Nothing was written for Slack. When he was asked which chat, he named none, so it went to his own direct messages, where only he sees it. The agent ran in a clone of the repository made for the test, on a dev server with a home of its own.
+
+**What the owner answered (R40 to R45)**
+
+His words are in `owner-words.md` section 19. In short: a firing Hook starts the steps itself, with no chat in between, and T3 Code's logic may be changed for that; a Hook emits an event a Box names as `${hook.…}`, and `${output}` is what one Box passes to the next, with no custom variables; a messenger is reached with a connector, never with code written for it.
+
+**Facts later tickets need**
+
+- **A Hook is a step** (`kind: "hook"`): a name, a `trigger`, a `location` (the T3 Code project its task is of), an optional `gateScript`, and `paused`. No Line points to it. `beginsFlow` in `packages/shared/src/board.ts` is true for a Start and a Hook.
+- **T3 Code watches for it.** Every Hook but a `command` one is one T3 Code scheduled task, `board-hook:<hook id>`, kept as the Hook says by `BoardHooks`. T3 Code's scheduler hands a run of such a task to the Board through `BoardHookRuns`, so no chat runs in between. The Board has no timer, listener or polling of its own.
+- **`hook.fire`** `{ id, runId, at?, body? }` is the operation a program sends. It starts nothing on a paused Hook. The same `runId` sent again while that run's first deliveries are still on the Board starts nothing. `step.run` on a Hook is the run by hand.
+- **One start is one run for each Sub-canvas** the Hook's Lines lead into, each kept in that Sub-canvas's `runs`, and one more for the steps of no Sub-canvas.
+- **The event stays on the server** (`BoardHookEvents`). `${hook.body.…}`, `${hook.headers.…}` and `${hook.query.…}` are filled in when a Box starts, by T3 Code's `renderWebhookPrompt`, which marks the values as untrusted. `${output}` is the OUTPUT that came along the Line; a prompt that does not name it gets the OUTPUT after it, as before.
+- **The list of kinds** is `BOARD_HOOK_KINDS` in `packages/client-runtime/src/board/boardHooks.logic.ts`: 42 kinds in eight groups. A kind is only what the form is filled with; the Board stores a `trigger`, not a kind.
+- **The form is T3 Code's** `ScheduledTaskEditorDialog` in a Hook mode. The kinds people write (`trigger.type: "command"`) open a copy dialog instead, whose text comes from the RPC `board.commandLine`: this server's own program and home, so it works as copied.
+- **A workflow-file kind** is a file in the T3 Code home's `workflows` folder that sends `hook.fire` with the event as `body`. It needs Workflows on under Settings, Labs.
+
+**Not done, and limits**
+
+- GitHub has to reach the server for the webhook kinds. A local server is reached only from its own computer, unless T3 Connect gives it a public address. The webhook kinds were proven with GitHub's published example payloads, not by GitHub calling.
+- A Hook's webhook has no signature check: the Board stores no secret. T3 Code checks the token in the address.
+- An agent cannot read a webhook Hook's address. T3 Code shows it only to the owner, who copies it from the Hook's form.
+- The "New issue" kind loaded as copied and was not fired by a real issue: opening a public test issue was not approved.
+- The cron line was put in the crontab as copied and the cron daemon ran its command, on a line of its own that ran every minute. The Monday 09:00 it is written for was not awaited.
+- A run does not say which Hook started it.
+- A Hook's task is listed under Settings, Scheduled tasks, and the Board writes over an edit made there.
+- The note T3 Code puts around an event's values says "copied from the webhook request", also when a script or a workflow file sent them.
+- Bash and Cron are for a POSIX shell. Windows was not tried.
