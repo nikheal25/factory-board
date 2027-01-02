@@ -504,6 +504,8 @@ import {
   BoardApplyInput,
   BoardApplyResult,
   BoardChatReadError,
+  BoardCommandLine,
+  BoardCommandLineInput,
   BoardChatUsageInput,
   BoardChatUsageStreamItem,
   BoardStorageError,
@@ -740,6 +742,7 @@ export const WS_METHODS = {
   boardSubscribeChatUsage: "board.subscribeChatUsage",
   boardApply: "board.apply",
   boardAddChats: "board.addChats",
+  boardCommandLine: "board.commandLine",
   homeWidgetsSubscribe: "homeWidgets.subscribe",
   homeWidgetsDelete: "homeWidgets.delete",
   homeWidgetsApplyEdits: "homeWidgets.applyEdits",
@@ -2771,6 +2774,12 @@ const WsBoardAddChatsRpc = Rpc.make(WS_METHODS.boardAddChats, {
   error: Schema.Union([BoardStorageError, BoardChatReadError, EnvironmentAuthorizationError]),
 });
 
+const WsBoardCommandLineRpc = Rpc.make(WS_METHODS.boardCommandLine, {
+  payload: BoardCommandLineInput,
+  success: BoardCommandLine,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsHomeWidgetsSubscribeRpc = Rpc.make(WS_METHODS.homeWidgetsSubscribe, {
   payload: HomeWidgetListInput,
   success: HomeWidgetListResult,
@@ -2964,6 +2973,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsBoardSubscribeChatUsageRpc,
   WsBoardApplyRpc,
   WsBoardAddChatsRpc,
+  WsBoardCommandLineRpc,
   WsHomeWidgetsSubscribeRpc,
   WsHomeWidgetsDeleteRpc,
   WsHomeWidgetsApplyEditsRpc,

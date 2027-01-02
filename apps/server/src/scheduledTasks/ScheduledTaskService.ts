@@ -77,6 +77,7 @@ import {
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import { BoardHookRuns } from "../board/BoardHookRuns.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -599,6 +600,7 @@ export const layer = Layer.effect(
     const secretRequests = yield* SecretRequests.SecretRequests;
     const scheduler = yield* Scheduler.Scheduler;
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
+    const boardHookRuns = yield* BoardHookRuns;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
     // Scratch, and a plain folder holding no repository, cannot hold a worktree; a plain
@@ -1590,6 +1592,7 @@ export const layer = Layer.effect(
         readonly deliveryId: string;
         readonly prompt: string;
         readonly dispatched: Ref.Ref<boolean>;
+        readonly request: WebhookRequest;
       },
       slot?: DateTime.DateTime,
     ) {
@@ -1886,48 +1889,59 @@ export const layer = Layer.effect(
               }),
             );
 
+        // Factory Board (R40): a Hook's task starts the Hook's steps and no chat of its own.
+        const hookStart = boardHookRuns.start(active, {
+          key: fireKey,
+          request: webhook?.request ?? null,
+          byHand: trigger === "manual",
+        });
         // Capture defects and interrupts too so dispatch failures still reach markCompleted.
-        const dispatch =
-          boundThreadId === null
-            ? yield* Effect.exit(
-                resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
-                  Effect.flatMap((workspaceStrategy) =>
-                    threadLaunch.launch({
-                      commandId,
-                      projectId: active.projectId,
-                      title: active.title,
-                      titleRenamed: true,
-                      modelSelection: active.modelSelection,
-                      runtimeMode: active.runtimeMode,
-                      interactionMode: active.interactionMode,
-                      workspaceStrategy,
-                      initialMessage: {
-                        messageId,
-                        scheduledTaskId: active.id,
-                        text: prompt,
-                        attachments: [],
-                      },
-                      createdBy: active.createdBy,
-                      creationSource: active.creationSource,
-                    }),
+        const dispatch: Exit.Exit<
+          { readonly threadId: ThreadId | null; readonly queued: boolean },
+          unknown
+        > =
+          hookStart !== null
+            ? yield* Effect.exit(Effect.as(hookStart, { threadId: null, queued: false }))
+            : boundThreadId === null
+              ? yield* Effect.exit(
+                  resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
+                    Effect.flatMap((workspaceStrategy) =>
+                      threadLaunch.launch({
+                        commandId,
+                        projectId: active.projectId,
+                        title: active.title,
+                        titleRenamed: true,
+                        modelSelection: active.modelSelection,
+                        runtimeMode: active.runtimeMode,
+                        interactionMode: active.interactionMode,
+                        workspaceStrategy,
+                        initialMessage: {
+                          messageId,
+                          scheduledTaskId: active.id,
+                          text: prompt,
+                          attachments: [],
+                        },
+                        createdBy: active.createdBy,
+                        creationSource: active.creationSource,
+                      }),
+                    ),
+                    Effect.map((launched) => launched.threadId),
+                    Effect.tap((threadId) =>
+                      threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
+                    ),
+                    Effect.map((threadId) => ({ threadId, queued: false })),
                   ),
-                  Effect.map((launched) => launched.threadId),
-                  Effect.tap((threadId) =>
-                    threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
+                )
+              : yield* Effect.exit(
+                  // The stored selection only seeds fresh threads. A bound run
+                  // follows the thread's current provider, so it passes none.
+                  sendBound(boundThreadId, active.projectId, 2).pipe(
+                    Effect.map((sent) => ({
+                      threadId: boundThreadId,
+                      queued: sent.delivery === "queued",
+                    })),
                   ),
-                  Effect.map((threadId) => ({ threadId, queued: false })),
-                ),
-              )
-            : yield* Effect.exit(
-                // The stored selection only seeds fresh threads. A bound run
-                // follows the thread's current provider, so it passes none.
-                sendBound(boundThreadId, active.projectId, 2).pipe(
-                  Effect.map((sent) => ({
-                    threadId: boundThreadId,
-                    queued: sent.delivery === "queued",
-                  })),
-                ),
-              );
+                );
 
         // A lost reply can hide a committed command. Check on the writer so a reader
         // failure cannot strand an immediate delivery's replay key without a retry window.
@@ -3170,6 +3184,7 @@ export const layer = Layer.effect(
       task: ScheduledTask,
       deliveryId: string,
       prompt: string,
+      request: WebhookRequest,
     ) {
       const runOutcome = (outcome: "started" | "skipped" | "failed") =>
         Effect.all([
@@ -3177,7 +3192,7 @@ export const layer = Layer.effect(
           Metrics.increment(Metrics.webhookRunsTotal, { outcome }),
         ]);
       const dispatched = yield* Ref.make(false);
-      return yield* runTask(task, "webhook", { deliveryId, prompt, dispatched }).pipe(
+      return yield* runTask(task, "webhook", { deliveryId, prompt, dispatched, request }).pipe(
         Effect.flatMap(({ dispatchFailed }) =>
           dispatchFailed
             ? runOutcome("failed").pipe(
@@ -3634,7 +3649,7 @@ export const layer = Layer.effect(
           }
           yield* observe("accepted");
           const permit = yield* webhookPermit(task.id);
-          yield* runWebhookDelivery(task, deliveryId, rendered.prompt).pipe(
+          yield* runWebhookDelivery(task, deliveryId, rendered.prompt, request).pipe(
             permit.withPermits(1),
             Effect.ensuring(release),
             // A relay-delivered webhook is traced to the relay; the run it starts is local work
@@ -3759,6 +3774,7 @@ export const layer = Layer.effect(
                   task,
                   taskJson: task === snapshot ? null : yield* encodePendingTask(task),
                   rendered: renderWebhookPrompt(task.prompt, request, frameId),
+                  request,
                 };
               }).pipe(Effect.exit);
               if (Exit.isFailure(prepared)) {
@@ -3772,7 +3788,7 @@ export const layer = Layer.effect(
                 yield* remove;
                 continue;
               }
-              const { task, taskJson, rendered } = prepared.value;
+              const { task, taskJson, rendered, request } = prepared.value;
               if (rendered.prompt.trim().length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
                 yield* markDeliveryFailed(entry.delivery_id, PROMPT_TOO_LONG);
                 yield* releaseFailedDelivery(entry.delivery_id);
@@ -3780,7 +3796,8 @@ export const layer = Layer.effect(
                 if (taskJson !== null)
                   yield* sql`UPDATE scheduled_task_webhook_pending SET task_json = ${taskJson} WHERE delivery_id = ${entry.delivery_id}`;
                 yield* sql`UPDATE scheduled_task_webhook_deliveries SET outcome = 'accepted', error = NULL, rendered_prompt = ${loggedWebhookPrompt(rendered.prompt)}, missing_fields_json = ${encodeMissingFieldsJson(rendered.missing)} WHERE delivery_id = ${entry.delivery_id}`;
-                if (!(yield* runWebhookDelivery(task, entry.delivery_id, rendered.prompt))) return;
+                if (!(yield* runWebhookDelivery(task, entry.delivery_id, rendered.prompt, request)))
+                  return;
               }
               yield* remove;
             }

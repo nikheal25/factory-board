@@ -4089,6 +4089,7 @@ const layerWsRpc = (
           [WS_METHODS.boardSubscribeChatUsage]: (input) => board.chatUsage(input.threadId),
           [WS_METHODS.boardApply]: (input) => board.apply(input.operations),
           [WS_METHODS.boardAddChats]: (input) => board.addChats(input),
+          [WS_METHODS.boardCommandLine]: (_input) => board.commandLine,
           [WS_METHODS.homeWidgetsApplyEdits]: (input) =>
             Effect.annotateCurrentSpan({ "home_widget.id": input.id }).pipe(
               Effect.andThen(homeWidgets.applyEdits(input)),

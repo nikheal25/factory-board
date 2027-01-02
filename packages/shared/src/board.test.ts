@@ -1,10 +1,11 @@
-import { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProjectId, RunId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type Board,
   type BoardBox,
   BoardBoxId,
   type BoardCheck,
   BoardDeliveryId,
+  type BoardHook,
   type BoardHumanApproval,
   type BoardLine,
   BoardLineId,
@@ -21,6 +22,10 @@ import {
   applyBoardOperations,
   EMPTY_BOARD,
   BOARD_THREAD_GROUP,
+  boardHookIsWatched,
+  boardHookOfTask,
+  boardHookRuns,
+  boardHookTaskId,
   boxChatIsKept,
   exportSubCanvas,
   importSubCanvasOperations,
@@ -346,6 +351,18 @@ const start = (id: string, subCanvasId: BoardSubCanvas["id"] | null = null): Boa
   x: 0,
   y: 0,
   subCanvasId,
+});
+const hook = (id: string, overrides: Partial<BoardHook> = {}): BoardHook => ({
+  kind: "hook",
+  id: stepId(id),
+  x: 0,
+  y: 0,
+  subCanvasId: null,
+  name: id,
+  trigger: { type: "command" },
+  location: null,
+  paused: false,
+  ...overrides,
 });
 const flow = (
   boxes: Array<BoardBox>,
@@ -1617,5 +1634,302 @@ describe("export and import", () => {
 
     expect(readSubCanvasFile(JSON.stringify(toItself))).toEqual({ problem: "brokenLines" });
     expect(readSubCanvasFile(JSON.stringify(drawnTwice))).toEqual({ problem: "brokenLines" });
+  });
+});
+
+describe("Hooks that start a Sub-canvas by themselves", () => {
+  const ci = subCanvas("ci", { name: "CI/CD" });
+  const docs = subCanvas("docs", { name: "Docs" });
+  const inCi = { subCanvasId: ci.id };
+  const inDocs = { subCanvasId: docs.id };
+  const fire = (on: Board, id: string, run: string) =>
+    applyBoardOperation(on, { type: "hook.fire", id: stepId(id), runId: run, at: "2 Jan 09:00" });
+  const onBoard = flow(
+    [box("review", inCi), box("post", inCi)],
+    [hook("new-pr")],
+    [line("l1", "new-pr", "review"), line("l2", "review", "post")],
+    [ci],
+  );
+
+  it("R39: a Hook is added on its own, outside every Sub-canvas, and joined by a Line afterwards", () => {
+    const added = applyBoardOperation(flow([box("review", inCi)], [], [], [ci]), {
+      type: "step.add",
+      step: hook("new-pr"),
+    });
+    const joined = applyBoardOperation(added, {
+      type: "line.add",
+      line: line("l1", "new-pr", "review"),
+    });
+
+    expect(added.steps).toEqual([hook("new-pr")]);
+    expect(added.lines).toEqual([]);
+    expect(joined.lines).toEqual([line("l1", "new-pr", "review")]);
+  });
+
+  it("R39: no Line points to a Hook", () => {
+    const after = applyBoardOperation(onBoard, {
+      type: "line.add",
+      line: line("back", "post", "new-pr"),
+    });
+
+    expect(after).toBe(onBoard);
+  });
+
+  it("R36: when what the Hook waits for happens, what its Lines lead to starts", () => {
+    const fired = fire(onBoard, "new-pr", "a");
+
+    expect(sentTo(fired)).toEqual([["review", ""]]);
+  });
+
+  it("R36: a run a Hook started is a run like any other: of its Sub-canvas, and in its history", () => {
+    const fired = fire(onBoard, "new-pr", "a");
+    const group = { id: "factory-board-run-a", name: "CI/CD · run 2 Jan 09:00" };
+
+    expect(fired.runs).toEqual([{ group, subCanvasId: ci.id, chats: [] }]);
+    // Every Box the run reaches is of it, so each chat starts in the run's group (R30).
+    expect(fired.boxes.map((each) => each.run)).toEqual([group, group]);
+    expect(fired.deliveries[0]?.run).toEqual(group);
+  });
+
+  it("R36: the same happening asked twice is one run", () => {
+    const fired = fire(onBoard, "new-pr", "a");
+
+    expect(fire(fired, "new-pr", "a")).toBe(fired);
+    expect(fire(fired, "new-pr", "b").runs).toHaveLength(2);
+  });
+
+  it("R36: a paused Hook starts nothing by itself, and still runs when the owner runs it", () => {
+    const paused = applyBoardOperation(onBoard, {
+      type: "step.update",
+      id: stepId("new-pr"),
+      paused: true,
+    });
+    const byHand = applyBoardOperation(paused, {
+      type: "step.run",
+      id: stepId("new-pr"),
+      runId: "a",
+    });
+
+    expect(fire(paused, "new-pr", "a")).toBe(paused);
+    expect(sentTo(byHand)).toEqual([["review", ""]]);
+  });
+
+  it("R36: only a Hook is started this way, and one with no Line starts nothing", () => {
+    const alone = flow([box("review")], [hook("new-pr"), start("start")], []);
+
+    expect(fire(alone, "new-pr", "a")).toBe(alone);
+    expect(fire(alone, "start", "a")).toBe(alone);
+    expect(fire(alone, "review", "a")).toBe(alone);
+  });
+
+  describe("R38: many Hooks for one Sub-canvas, and one Hook for several", () => {
+    const three = flow(
+      [box("review", inCi)],
+      [hook("new-pr"), hook("nightly", inCi), hook("ci-failed")],
+      [
+        line("l1", "new-pr", "review"),
+        line("l2", "nightly", "review"),
+        line("l3", "ci-failed", "review"),
+      ],
+      [ci],
+    );
+    const several = flow(
+      [box("review", inCi), box("changelog", inDocs), box("notify")],
+      [hook("new-pr")],
+      [
+        line("l1", "new-pr", "review"),
+        line("l2", "new-pr", "changelog"),
+        line("l3", "new-pr", "notify"),
+      ],
+      [ci, docs],
+    );
+
+    it("R38: each of three Hooks starts the one Sub-canvas, wherever the Hook stands", () => {
+      for (const id of ["new-pr", "nightly", "ci-failed"]) {
+        expect(sentTo(fire(three, id, "a"))).toEqual([["review", ""]]);
+      }
+    });
+
+    it("R38: pausing one Hook leaves the other two working", () => {
+      const paused = applyBoardOperation(three, {
+        type: "step.update",
+        id: stepId("nightly"),
+        paused: true,
+      });
+
+      expect(fire(paused, "nightly", "a")).toBe(paused);
+      expect(sentTo(fire(paused, "new-pr", "a"))).toEqual([["review", ""]]);
+      expect(sentTo(fire(paused, "ci-failed", "a"))).toEqual([["review", ""]]);
+      expect(paused.steps.filter((each) => each.kind === "hook" && each.paused)).toHaveLength(1);
+    });
+
+    it("R38: changing or removing one Hook does not touch the others", () => {
+      const changed = applyBoardOperation(three, {
+        type: "step.update",
+        id: stepId("nightly"),
+        name: "Every night",
+        trigger: { type: "fixed_time", timeOfDay: "02:00" },
+      });
+      const removed = applyBoardOperation(changed, { type: "step.remove", id: stepId("nightly") });
+
+      expect(changed.steps[0]).toBe(three.steps[0]);
+      expect(changed.steps[2]).toBe(three.steps[2]);
+      expect(removed.steps).toEqual([three.steps[0], three.steps[2]]);
+      expect(removed.lines.map((each) => each.id)).toEqual(["l1", "l3"]);
+    });
+
+    it("R38: one happening starts each Sub-canvas the Hook leads into, each in a run of its own", () => {
+      const fired = fire(several, "new-pr", "a");
+      const ofCi = { id: "factory-board-run-a", name: "CI/CD · run 2 Jan 09:00" };
+      const ofDocs = { id: "factory-board-run-2-a", name: "Docs · run 2 Jan 09:00" };
+      const ofNone = { id: "factory-board-run-3-a", name: "new-pr · run 2 Jan 09:00" };
+
+      expect(sentTo(fired)).toEqual([
+        ["review", ""],
+        ["changelog", ""],
+        ["notify", ""],
+      ]);
+      // R33: the run is in the history of each Sub-canvas it started, and of no other.
+      expect(fired.runs).toEqual([
+        { group: ofCi, subCanvasId: ci.id, chats: [] },
+        { group: ofDocs, subCanvasId: docs.id, chats: [] },
+      ]);
+      expect(fired.boxes.map((each) => each.run)).toEqual([ofCi, ofDocs, ofNone]);
+      expect(boardHookRuns(several, { id: stepId("new-pr"), runId: "a" })).toHaveLength(3);
+    });
+  });
+
+  it("R20: a Sub-canvas whose first step a Hook starts still runs when the owner runs it", () => {
+    const run = { type: "subCanvas.run", id: ci.id } as const;
+    const started = applyBoardOperation(onBoard, { ...run, runId: "by-hand" });
+
+    expect(stepsRunReaches(onBoard, run).map((each) => each.id)).toEqual(["review", "post"]);
+    expect(sentTo(started)).toEqual([["review", ""]]);
+    // A Hook inside the Sub-canvas is not where a run by hand starts.
+    const inside = flow(
+      [box("review", inCi)],
+      [hook("nightly", inCi)],
+      [line("l1", "nightly", "review")],
+      [ci],
+    );
+    expect(sentTo(applyBoardOperation(inside, { ...run, runId: "by-hand" }))).toEqual([
+      ["review", ""],
+    ]);
+  });
+
+  it("R37: what a Hook waits for, its name, its script and its pause are changed, and only a Hook's", () => {
+    const board = flow([], [hook("nightly"), check("valid")], []);
+    const change = {
+      name: "Every night",
+      trigger: { type: "interval", everyMs: 600_000 },
+      gateScript: "test -f ready",
+      location: ProjectId.make("project-1"),
+      paused: true,
+    } as const;
+
+    const changed = applyBoardOperation(board, {
+      type: "step.update",
+      id: stepId("nightly"),
+      ...change,
+    });
+    const withoutScript = applyBoardOperation(changed, {
+      type: "step.update",
+      id: stepId("nightly"),
+      gateScript: null,
+    });
+
+    expect(changed.steps[0]).toEqual(hook("nightly", change));
+    const { gateScript: _gateScript, ...noScript } = change;
+    expect(withoutScript.steps[0]).toEqual(hook("nightly", noScript));
+    expect("gateScript" in (withoutScript.steps[0] ?? {})).toBe(false);
+    expect(
+      applyBoardOperation(board, { type: "step.update", id: stepId("valid"), ...change }),
+    ).toBe(board);
+    // Setting what the Hook already has is not a change.
+    expect(
+      applyBoardOperation(changed, { type: "step.update", id: stepId("nightly"), ...change }),
+    ).toBe(changed);
+  });
+
+  it("R32: a Hook with no project takes its Sub-canvas's, and one with a project keeps its own", () => {
+    const project = ProjectId.make("project-1");
+    const other = ProjectId.make("project-2");
+    const placed = subCanvas("ci", { location: project });
+    const added = applyBoardOperations(flow([], [], [], [placed, docs]), [
+      { type: "step.add", step: hook("nightly", inCi) },
+      { type: "step.add", step: hook("watch-other", { ...inCi, location: other }) },
+      { type: "step.add", step: hook("from-file", inDocs) },
+    ]).board;
+    const picked = applyBoardOperation(added, {
+      type: "subCanvas.update",
+      id: docs.id,
+      location: other,
+    });
+
+    expect(added.steps.map((each) => (each.kind === "hook" ? each.location : ""))).toEqual([
+      project,
+      other,
+      null,
+    ]);
+    expect(picked.steps[2]).toEqual(hook("from-file", { ...inDocs, location: other }));
+    expect(
+      applyBoardOperation(picked, { type: "subCanvas.update", id: ci.id, location: other })
+        .steps[0],
+    ).toBe(picked.steps[0]);
+  });
+
+  it("R1: T3 Code watches for a Hook with one task, named after the Hook", () => {
+    const watched = hook("nightly", {
+      trigger: { type: "interval", everyMs: 600_000 },
+      location: ProjectId.make("project-1"),
+    });
+
+    expect(boardHookTaskId(stepId("nightly"))).toBe("board-hook:nightly");
+    expect(boardHookOfTask(boardHookTaskId(stepId("nightly")))).toBe("nightly");
+    expect(boardHookOfTask(ScheduledTaskId.make("daily-digest"))).toBeNull();
+    expect(boardHookIsWatched(watched)).toBe(true);
+    // What people write themselves starts the Hook, and a task needs a project.
+    expect(boardHookIsWatched(hook("by-script"))).toBe(false);
+    expect(boardHookIsWatched({ ...watched, location: null })).toBe(false);
+  });
+
+  it("R14: a Hook of a Sub-canvas goes into its file and comes back, with no project and nothing of a run", () => {
+    const nightly = hook("nightly", {
+      ...inCi,
+      x: 40,
+      y: 80,
+      trigger: { type: "fixed_time", timeOfDay: "02:00", weekdays: [1, 2, 3, 4, 5] },
+      gateScript: "test -f ready",
+      location: ProjectId.make("project-1"),
+      paused: true,
+    });
+    const board = flow([box("review", inCi)], [nightly], [line("l1", "nightly", "review")], [ci]);
+    const file = exportSubCanvas(fire(board, "nightly", "a"), ci.id);
+    let next = 0;
+    const imported =
+      file === null
+        ? EMPTY_BOARD
+        : applyBoardOperations(
+            EMPTY_BOARD,
+            importSubCanvasOperations(file, {
+              subCanvasId: BoardSubCanvasId.make("copy"),
+              at: { x: 1000, y: 0 },
+              location: null,
+              newId: () => `new-${next++}`,
+            }),
+          ).board;
+    const copy = imported.steps[0];
+
+    expect(JSON.stringify(file)).not.toContain("project-1");
+    expect(readSubCanvasFile(JSON.stringify(file))).toEqual({ file });
+    expect(copy).toEqual({
+      ...nightly,
+      id: copy?.id,
+      x: 1040,
+      subCanvasId: "copy",
+      location: null,
+    });
+    expect(imported.lines).toHaveLength(1);
+    expect(imported.lines[0]?.from).toBe(copy?.id);
   });
 });

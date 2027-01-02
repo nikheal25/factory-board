@@ -191,13 +191,15 @@ export function renderWebhookPrompt(
   request: WebhookRequest,
   frameId: string,
   raw = false,
+  // Factory Board (R41): a Box names the same values as `${hook.…}`. The first group is the expression.
+  placeholder: RegExp = PLACEHOLDER,
 ): RenderedWebhookPrompt {
   const missing: string[] = [];
   const resolve = webhookExpressionResolver(request);
 
   const tag = `webhook-data-${frameId}`;
   let framed = false;
-  const prompt = template.replace(PLACEHOLDER, (_match, rawExpression: string) => {
+  const prompt = template.replace(placeholder, (_match, rawExpression: string) => {
     const expression = rawExpression.trim();
     const value = resolve(expression);
     const text = value === undefined || value === null ? undefined : stringify(value);

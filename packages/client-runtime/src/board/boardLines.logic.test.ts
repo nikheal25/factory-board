@@ -48,6 +48,17 @@ const start = (name: string): BoardStep => ({
   y: 0,
   subCanvasId: null,
 });
+const hook = (name: string): BoardStep => ({
+  kind: "hook",
+  id: id(name),
+  x: 0,
+  y: 0,
+  subCanvasId: null,
+  name: "New PR",
+  trigger: { type: "command" },
+  location: null,
+  paused: false,
+});
 const line = (name: string, from: string, to: string, branch?: "yes" | "no"): BoardLine => ({
   id: lineId(name),
   from: id(from),
@@ -106,6 +117,15 @@ describe("drawing a Line", () => {
     expect(lineBetween(drawn, id("a"), id("start"), lineId("l1"))).toBeNull();
     expect(lineBetween(joined, id("a"), id("b"), lineId("l2"))).toBeNull();
     expect(lineBetween(drawn, id("a"), id("gone"), lineId("l1"))).toBeNull();
+  });
+
+  it("R39: a Line is drawn from a Hook to what it starts, and none points to a Hook", () => {
+    const withHook = board([box("a")], [hook("new-pr")], []);
+
+    expect(lineBetween(withHook, id("new-pr"), id("a"), lineId("l1"))).toEqual(
+      line("l1", "new-pr", "a"),
+    );
+    expect(lineBetween(withHook, id("a"), id("new-pr"), lineId("l1"))).toBeNull();
   });
 
   it("every Line this makes is one the Board takes", () => {
@@ -212,5 +232,6 @@ describe("what a step shows", () => {
     expect(stepName(box("build"))).toBe("build prompt");
     expect(stepName(check("check"))).toBe("Vuln present?");
     expect(stepName(start("start"))).toBe("");
+    expect(stepName(hook("new-pr"))).toBe("New PR");
   });
 });

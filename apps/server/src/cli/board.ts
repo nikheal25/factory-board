@@ -24,7 +24,7 @@ const cliFlags = { ...projectLocationFlags, json: true, clientLabel: "t3 board c
 
 const showCommand = Command.make("show", projectLocationFlags).pipe(
   Command.withDescription(
-    "Print the Board as JSON: its Sub-canvases, Boxes, other steps, Lines and deliveries.",
+    "Print the Board as JSON: its Sub-canvases, Boxes, other steps (Hooks too), Lines and deliveries.",
   ),
   Command.withHandler((flags) =>
     withThreadTools(
@@ -57,7 +57,7 @@ const applyCommand = Command.make("apply", {
   ...projectLocationFlags,
   operations: Argument.String("operations").pipe(
     Argument.withDescription(
-      'A JSON list of Board operations, such as [{"type":"subCanvas.run","id":"ci","runId":"run-1"}]. .agents/skills/factory-board/SKILL.md lists them.',
+      'A JSON list of Board operations, such as [{"type":"subCanvas.run","id":"ci","runId":"run-1"}], or [{"type":"hook.fire","id":"new-pr","runId":"run-2"}] to start what a Hook starts. .agents/skills/factory-board/SKILL.md lists them.',
     ),
   ),
 }).pipe(

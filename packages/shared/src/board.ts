@@ -1,14 +1,22 @@
-import { CommandId, MessageId, ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  MessageId,
+  ProjectId,
+  ScheduledTaskId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import {
   type Board,
   type BoardBox,
   type BoardDelivery,
   BoardDeliveryId,
   type BoardEditOperation,
+  type BoardHook,
   type BoardLine,
   BoardLineId,
   type BoardOperation,
   type BoardRun,
+  type BoardStart,
   type BoardStep,
   BoardStepId,
   type BoardSubCanvas,
@@ -116,6 +124,44 @@ export function isBoardBox(step: BoardBox | BoardStep): step is BoardBox {
   return !("kind" in step);
 }
 
+/** Whether a step is a Hook: the step that starts what its Lines lead to by itself (R39). */
+export function isBoardHook(step: BoardBox | BoardStep | undefined): step is BoardHook {
+  return step !== undefined && !isBoardBox(step) && step.kind === "hook";
+}
+
+/** Whether a flow begins at the step: a Start or a Hook. No Line points to one (R10, R39). */
+export function beginsFlow(step: BoardBox | BoardStep): step is BoardStart | BoardHook {
+  return !isBoardBox(step) && (step.kind === "start" || step.kind === "hook");
+}
+
+const HOOK_TASK_PREFIX = "board-hook:";
+
+/**
+ * R1: T3 Code watches for what a Hook waits for with one scheduled task of its own. Its id is
+ * made from the Hook's, so the Board and T3 Code name the same task without storing its id.
+ */
+export function boardHookTaskId(id: BoardStepId): ScheduledTaskId {
+  return ScheduledTaskId.make(`${HOOK_TASK_PREFIX}${id}`);
+}
+
+/** The Hook a scheduled task is the task of, or null for a task that is not a Hook's. */
+export function boardHookOfTask(id: ScheduledTaskId): BoardStepId | null {
+  return id.startsWith(HOOK_TASK_PREFIX)
+    ? BoardStepId.make(id.slice(HOOK_TASK_PREFIX.length))
+    : null;
+}
+
+/**
+ * R37: whether T3 Code watches for what the Hook waits for: its trigger is one of T3 Code's
+ * schedules and it has the project a scheduled task needs. A `command` Hook is started by the
+ * program that sends `hook.fire`.
+ */
+export function boardHookIsWatched(hook: BoardHook): hook is BoardHook & {
+  readonly location: ProjectId;
+} {
+  return hook.trigger.type !== "command" && hook.location !== null;
+}
+
 /** Copies the keys that are present in `patch` over `target`, or returns `target` when none differs. */
 function patched<T extends object>(target: T, patch: Partial<T>): T {
   let next: T | null = null;
@@ -167,9 +213,20 @@ function updateSubCanvas(
             ? box
             : { ...box, location },
         );
-  return subCanvases === board.subCanvases && boxes === board.boxes
+  // A Hook of the Sub-canvas that has no project yet takes it, so a Sub-canvas that came from a
+  // file is watched for once its project is picked. A Hook with a project keeps its own: it is
+  // T3 Code's task that has one, and it can watch another repository than the Boxes work in.
+  const steps =
+    location === undefined
+      ? board.steps
+      : kept(board.steps, (step) =>
+          step.kind === "hook" && step.subCanvasId === id && step.location === null
+            ? { ...step, location }
+            : step,
+        );
+  return subCanvases === board.subCanvases && boxes === board.boxes && steps === board.steps
     ? board
-    : { ...board, subCanvases, boxes };
+    : { ...board, subCanvases, boxes, steps };
 }
 
 // R4: T3 Code was asked to start the Box's chat and the Box does not have it yet.
@@ -398,19 +455,30 @@ export function withHistoryOfBoxes(board: Board): Board {
   return runs === board.runs ? board : { ...board, runs };
 }
 
-type RunOperation = Extract<BoardEditOperation, { type: "step.run" | "subCanvas.run" }>;
+type RunOperation = Extract<
+  BoardEditOperation,
+  { type: "step.run" | "subCanvas.run" | "hook.fire" }
+>;
 
 /** What a run is of: one step, or a Sub-canvas. A run operation without its `runId`. */
 export type BoardRunTarget =
   | Pick<Extract<RunOperation, { type: "step.run" }>, "type" | "id">
-  | Pick<Extract<RunOperation, { type: "subCanvas.run" }>, "type" | "id">;
+  | Pick<Extract<RunOperation, { type: "subCanvas.run" }>, "type" | "id">
+  | Pick<Extract<RunOperation, { type: "hook.fire" }>, "type" | "id">;
 
-// R20: a run of a step starts at it. A run of a Sub-canvas starts at its steps no Line points to.
+// R20: a run of a step starts at it. A run of a Sub-canvas starts at its steps that no Line from
+// another of its kind points to. R39: a Hook can stand outside the Sub-canvas it starts, so a
+// Line from a Hook does not make its step one that something else starts, and a Hook is not
+// where a run by hand starts: the owner's Run starts the steps, with or without their Hooks.
 function startsOfRun(board: Board, run: BoardRunTarget): ReadonlyArray<BoardStepId> {
-  if (run.type === "step.run") return boardStep(board, run.id) === undefined ? [] : [run.id];
+  if (run.type !== "subCanvas.run") return boardStep(board, run.id) === undefined ? [] : [run.id];
+  const hooks = new Set(board.steps.filter(isBoardHook).map((hook) => hook.id));
   return [...board.boxes, ...board.steps]
     .filter(
-      (step) => step.subCanvasId === run.id && !board.lines.some((line) => line.to === step.id),
+      (step) =>
+        step.subCanvasId === run.id &&
+        !hooks.has(step.id) &&
+        !board.lines.some((line) => line.to === step.id && !hooks.has(line.from)),
     )
     .map((step) => step.id);
 }
@@ -440,6 +508,49 @@ function entryOfRun(board: Board, run: RunOperation): BoardRun | undefined {
         subCanvasId: subCanvas.id,
         chats: [],
       };
+}
+
+/** One of the runs a start of a Hook makes: its thread group, and the Lines that are of it. */
+export interface BoardHookRun {
+  readonly group: ThreadGroup;
+  /** The Sub-canvas the run is of, or null for the steps of no Sub-canvas. */
+  readonly subCanvasId: BoardSubCanvasId | null;
+  readonly lines: ReadonlyArray<BoardLine>;
+}
+
+/**
+ * R36, R38: the runs one start of a Hook makes. A Hook can stand outside what it starts (R39),
+ * and one Hook can start several Sub-canvases, so each Sub-canvas its Lines lead into has a run
+ * of its own, named by that Sub-canvas as every run is (R30). The steps of no Sub-canvas it
+ * starts have one run, named by the Hook. Empty when the step is not a Hook or has no Line.
+ */
+export function boardHookRuns(
+  board: Board,
+  run: { readonly id: BoardStepId; readonly runId: string; readonly at?: string | undefined },
+): ReadonlyArray<BoardHookRun> {
+  const hook = boardStep(board, run.id);
+  if (!isBoardHook(hook)) return [];
+  const linesOf = new Map<BoardSubCanvasId | null, Array<BoardLine>>();
+  for (const line of board.lines) {
+    if (line.from !== hook.id) continue;
+    const to = boardStep(board, line.to);
+    if (to === undefined) continue;
+    const known = board.subCanvases.some((subCanvas) => subCanvas.id === to.subCanvasId);
+    const subCanvasId = known ? to.subCanvasId : null;
+    linesOf.set(subCanvasId, [...(linesOf.get(subCanvasId) ?? []), line]);
+  }
+  return [...linesOf].map(([subCanvasId, lines], index) => ({
+    group: boardRunGroup({
+      // The first run has the id any run of this `runId` has. The others put their number
+      // first, where the length T3 Code allows an id cannot cut it off.
+      runId: index === 0 ? run.runId : `${index + 1}-${run.runId}`,
+      subCanvasName:
+        board.subCanvases.find((subCanvas) => subCanvas.id === subCanvasId)?.name ?? hook.name,
+      at: run.at,
+    }),
+    subCanvasId,
+    lines,
+  }));
 }
 
 // R26: a run starts new chats. A step it reaches keeps nothing of an earlier run: not the Box's
@@ -472,12 +583,32 @@ function withoutDelivery(board: Board, id: BoardDeliveryId): Board {
   return { ...board, deliveries: board.deliveries.filter((delivery) => delivery.id !== id) };
 }
 
+// One part of a run: what it sends, the steps it reaches, and the thread group and history entry
+// it has, if any. Every run is one part, but a Hook's, which is one for each Sub-canvas it starts.
+interface RunPart {
+  readonly sent: ReadonlyArray<BoardDelivery>;
+  readonly from: ReadonlyArray<BoardStepId>;
+  readonly group: ThreadGroup | undefined;
+  readonly entry: BoardRun | undefined;
+}
+
 // What a run sends (R20). A Start has no work of its own, so it sends along its Lines at once.
-function sentByRun(board: Board, run: RunOperation): ReadonlyArray<BoardDelivery> {
+// R36: so does a Hook, in one run for each Sub-canvas it starts.
+function partsOfRun(board: Board, run: RunOperation): ReadonlyArray<RunPart> {
   const cause = `run:${run.runId}`;
-  const group = entryOfRun(board, run)?.group;
+  if (run.type !== "subCanvas.run" && isBoardHook(boardStep(board, run.id))) {
+    return boardHookRuns(board, run).map(({ group, subCanvasId, lines }) => ({
+      sent: along(lines, cause, "", null, group),
+      from: lines.map((line) => line.to),
+      group,
+      entry: subCanvasId === null ? undefined : { group, subCanvasId, chats: [] },
+    }));
+  }
+  const entry = entryOfRun(board, run);
+  const group = entry?.group;
   const ofRun = group === undefined ? {} : { run: group };
-  return startsOfRun(board, run).flatMap((id) => {
+  const from = startsOfRun(board, run);
+  const sent = from.flatMap((id) => {
     const step = boardStep(board, id);
     return step !== undefined && !isBoardBox(step) && step.kind === "start"
       ? along(
@@ -489,23 +620,27 @@ function sentByRun(board: Board, run: RunOperation): ReadonlyArray<BoardDelivery
         )
       : [{ id: BoardDeliveryId.make(`${cause}>${id}`), to: id, text: "", from: null, ...ofRun }];
   });
+  return [{ sent, from, group, entry }];
 }
 
 // R20. A run that sends nothing, or whose deliveries are still on the Board, changes nothing, so
 // the same run asked twice is one run.
 // R33: a run of a Sub-canvas has its entry in that Sub-canvas's history from when it starts.
 function run(board: Board, operation: RunOperation): Board {
-  const sent = sentByRun(board, operation);
+  const parts = partsOfRun(board, operation);
+  const sent = parts.flatMap((part) => part.sent);
   const onBoard = new Set(board.deliveries.map((delivery) => delivery.id));
   if (sent.every((delivery) => onBoard.has(delivery.id))) return board;
-  const reached = reachedFrom(board, startsOfRun(board, operation));
-  const entry = entryOfRun(board, operation);
-  const started = afresh(board, reached, entry?.group);
-  const listed =
-    entry === undefined || historyEntryIndex(started.runs, entry.group, entry.subCanvasId) !== -1
-      ? started
-      : { ...started, runs: [...started.runs, entry] };
-  return send(listed, sent);
+  let next = board;
+  for (const part of parts) {
+    const started = afresh(next, reachedFrom(next, part.from), part.group);
+    const { entry } = part;
+    next =
+      entry === undefined || historyEntryIndex(started.runs, entry.group, entry.subCanvasId) !== -1
+        ? started
+        : { ...started, runs: [...started.runs, entry] };
+  }
+  return send(next, sent);
 }
 
 function addLine(board: Board, line: BoardLine, carry: boolean): Board {
@@ -513,7 +648,8 @@ function addLine(board: Board, line: BoardLine, carry: boolean): Board {
   const to = boardStep(board, line.to);
   if (from === undefined || to === undefined || line.from === line.to) return board;
   // The design: no Line points to a Start, and two steps are joined once in each direction.
-  if (!isBoardBox(to) && to.kind === "start") return board;
+  // R39: nor to a Hook, which is started only by what it waits for.
+  if (beginsFlow(to)) return board;
   const leaving = board.lines.filter((existing) => existing.from === line.from);
   if (board.lines.some((existing) => existing.id === line.id)) return board;
   if (leaving.some((existing) => existing.to === line.to)) return board;
@@ -683,12 +819,27 @@ export function applyBoardOperation(board: Board, operation: BoardOperation): Bo
                 question: step.question,
                 model: step.model,
               }
-            : step;
+            : step.kind === "hook" && step.location === null
+              ? // R32: as a Box does, a Hook added with no location takes the project of its Sub-canvas.
+                { ...step, location: subCanvasProject(board, step.subCanvasId) }
+              : step;
       return { ...board, steps: [...board.steps, fresh] };
     }
     case "step.update": {
       if (!membershipIsKnown(board, operation.subCanvasId)) return board;
-      const { type: _type, id, question, model, text, ...place } = operation;
+      const {
+        type: _type,
+        id,
+        question,
+        model,
+        text,
+        name,
+        trigger,
+        gateScript,
+        location,
+        paused,
+        ...place
+      } = operation;
       return updateStep(board, id, (step) => {
         if (step.kind === "check") {
           return patched(step, {
@@ -700,7 +851,18 @@ export function applyBoardOperation(board: Board, operation: BoardOperation): Bo
         if (step.kind === "humanApproval") {
           return patched(step, { ...place, ...(text === undefined ? {} : { text }) });
         }
-        return patched(step, place);
+        if (step.kind !== "hook") return patched(step, place);
+        const changed = patched(step, {
+          ...place,
+          ...(name === undefined ? {} : { name }),
+          ...(trigger === undefined ? {} : { trigger }),
+          ...(gateScript == null ? {} : { gateScript }),
+          ...(location === undefined ? {} : { location }),
+          ...(paused === undefined ? {} : { paused }),
+        });
+        if (gateScript !== null || changed.gateScript === undefined) return changed;
+        const { gateScript: _gateScript, ...withoutGate } = changed;
+        return withoutGate;
       });
     }
     case "step.remove":
@@ -709,6 +871,11 @@ export function applyBoardOperation(board: Board, operation: BoardOperation): Bo
         : board;
     case "step.run":
       return run(board, operation);
+    case "hook.fire": {
+      // R36: only a Hook is started this way, and a paused one starts nothing.
+      const hook = boardStep(board, operation.id);
+      return isBoardHook(hook) && !hook.paused ? run(board, operation) : board;
+    }
     case "line.add":
       return addLine(board, operation.line, operation.carry === true);
     case "line.remove": {
@@ -829,8 +996,8 @@ export function applyBoardOperations(
 }
 
 /**
- * R14: a Sub-canvas as a file: its Boxes, Checks, Human approvals, Starts and the Lines between
- * them. No chat, OUTPUT, answer or location goes into it. Null when the Board has no such
+ * R14: a Sub-canvas as a file: its Boxes, Checks, Human approvals, Starts, Hooks and the Lines
+ * between them. No chat, OUTPUT, answer or location goes into it. Null when the Board has no such
  * Sub-canvas.
  */
 export function exportSubCanvas(board: Board, id: BoardSubCanvasId): BoardSubCanvasFile | null {
@@ -861,7 +1028,16 @@ export function exportSubCanvas(board: Board, id: BoardSubCanvasId): BoardSubCan
         ? { kind: step.kind, ...place(step), question: step.question, model: step.model }
         : step.kind === "humanApproval"
           ? { kind: step.kind, ...place(step), text: step.text }
-          : { kind: step.kind, ...place(step) },
+          : step.kind === "hook"
+            ? {
+                kind: step.kind,
+                ...place(step),
+                name: step.name,
+                trigger: step.trigger,
+                ...(step.gateScript === undefined ? {} : { gateScript: step.gateScript }),
+                paused: step.paused,
+              }
+            : { kind: step.kind, ...place(step) },
     ),
     lines: board.lines.filter((line) => inside.has(line.from) && inside.has(line.to)),
   };
@@ -975,7 +1151,17 @@ export function importSubCanvasOperations(
           ? { kind: step.kind, ...place(step), question: step.question, model: step.model }
           : step.kind === "humanApproval"
             ? { kind: step.kind, ...place(step), text: step.text, approved: false }
-            : { kind: step.kind, ...place(step) },
+            : step.kind === "hook"
+              ? {
+                  kind: step.kind,
+                  ...place(step),
+                  name: step.name,
+                  trigger: step.trigger,
+                  ...(step.gateScript === undefined ? {} : { gateScript: step.gateScript }),
+                  location,
+                  paused: step.paused,
+                }
+              : { kind: step.kind, ...place(step) },
     })),
     ...file.lines.map((line): BoardEditOperation => ({
       type: "line.add",

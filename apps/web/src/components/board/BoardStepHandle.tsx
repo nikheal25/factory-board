@@ -2,7 +2,7 @@ import { boardSteps } from "@t3tools/client-runtime/board/canvas";
 import { stepName } from "@t3tools/client-runtime/board/lines";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { BoardBox, BoardStep, BoardStepId } from "@t3tools/contracts/board";
-import { isBoardBox } from "@t3tools/shared/board";
+import { beginsFlow, isBoardBox } from "@t3tools/shared/board";
 import { T, useGT } from "gt-react";
 import { useState } from "react";
 
@@ -36,9 +36,9 @@ function LineTargets(props: {
 }) {
   const board = useShownBoard(props.environmentId);
   const label = useStepLabel();
-  // A Start begins a flow, so no Line points to one.
+  // A Start and a Hook begin a flow, so no Line points to one.
   const targets = (board === null ? [] : boardSteps(board)).filter(
-    (step) => step.id !== props.from && (isBoardBox(step) || step.kind !== "start"),
+    (step) => step.id !== props.from && !beginsFlow(step),
   );
   return (
     <MenuGroup>

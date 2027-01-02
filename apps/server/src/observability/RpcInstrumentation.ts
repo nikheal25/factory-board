@@ -137,6 +137,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.boardSubscribeChatUsage]: "board",
   [WS_METHODS.boardApply]: "board",
   [WS_METHODS.boardAddChats]: "board",
+  [WS_METHODS.boardCommandLine]: "board",
   [WS_METHODS.homeWidgetsSubscribe]: "homeWidgets",
   [WS_METHODS.homeWidgetsDelete]: "homeWidgets",
   [WS_METHODS.homeWidgetsApplyEdits]: "homeWidgets",

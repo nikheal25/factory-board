@@ -152,6 +152,9 @@ import * as GitManager from "./git/GitManager.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as BoardChatReader from "./board/BoardChatReader.ts";
 import * as BoardFlow from "./board/BoardFlow.ts";
+import * as BoardHookEvents from "./board/BoardHookEvents.ts";
+import * as BoardHookRuns from "./board/BoardHookRuns.ts";
+import * as BoardHooks from "./board/BoardHooks.ts";
 import * as BoardService from "./board/BoardService.ts";
 import * as BoardT3Code from "./board/BoardT3Code.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
@@ -730,6 +733,8 @@ const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   Layer.provide(UsageLimitSources.layerResetFallback),
   Layer.provide(layerTaskFolders),
   Layer.provide(layerScheduledTaskWebhookOrigin),
+  // Factory Board (R40): the scheduler hands a run of a Hook's task to the Board through this.
+  Layer.provide(BoardHookRuns.layer),
   Layer.provide(ProviderUsageAnalytics.layer),
   Layer.provide(layerCheckpointStore),
   Layer.provide(layerGitWorkflow),
@@ -815,11 +820,14 @@ const layerServerRestart = Layer.effect(
 
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   // Beside the services that use the orchestration runtime: the Board reads chats from its threads
-  // and its flows start and message them.
-  BoardFlow.layer.pipe(
+  // and its flows start and message them. Its Hooks are watched for by T3 Code's scheduler, which
+  // is given the same `BoardHookRuns` above: layers memoize by reference.
+  Layer.merge(BoardFlow.layer, BoardHooks.layer).pipe(
     Layer.provide(BoardT3Code.layer),
     Layer.provideMerge(BoardService.layer),
     Layer.provide(BoardChatReader.layer),
+    Layer.provide(BoardHookEvents.layer),
+    Layer.provide(BoardHookRuns.layer),
   ),
   AgentAwarenessRelay.layer,
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),

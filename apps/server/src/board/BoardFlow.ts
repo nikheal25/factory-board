@@ -11,6 +11,7 @@ import type {
 import { BOARD_THREAD_GROUP, boardStep, boxStartIds, isBoardBox } from "@t3tools/shared/board";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Cause from "effect/Cause";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -31,6 +32,7 @@ import {
   deliveryThreadId,
   readCheckAnswer,
 } from "./BoardFlow.logic.ts";
+import * as BoardHookEvents from "./BoardHookEvents.ts";
 import * as BoardService from "./BoardService.ts";
 import * as BoardT3Code from "./BoardT3Code.ts";
 
@@ -53,6 +55,8 @@ const make = Effect.gen(function* () {
   const chats = yield* BoardChatReader.BoardChatReader;
   const t3 = yield* BoardT3Code.BoardT3Code;
   const settings = yield* ServerSettings.ServerSettingsService;
+  const events = yield* BoardHookEvents.BoardHookEvents;
+  const random = yield* SecureRandom.SecureRandom;
   const scope = yield* Effect.scope;
 
   // One slot: a change while the deliveries are looked at means look once more, however many.
@@ -105,6 +109,17 @@ const make = Effect.gen(function* () {
     return from !== undefined && isBoardBox(from) ? from : null;
   };
 
+  // R41: the event of the run the Box is of, for the `${hook.…}` its prompt names. The values are
+  // framed with an id nobody can guess, as T3 Code frames a webhook's
+  // (../scheduledTasks/ScheduledTaskService.ts), so what an event says cannot end its own frame.
+  const emittedTo = Effect.fn("BoardFlow.emittedTo")(function* (box: BoardBox) {
+    const named = box.run !== undefined && box.prompt.includes("${hook.");
+    return {
+      event: named ? yield* events.read(box.run.id) : null,
+      frameId: Buffer.from(yield* random.randomBytes(6)).toString("hex"),
+    };
+  });
+
   const startBox = Effect.fn("BoardFlow.startBox")(function* (
     board: Board,
     box: BoardBox,
@@ -118,6 +133,7 @@ const make = Effect.gen(function* () {
       { ...box, threadId: null },
       delivery,
       from === null ? null : boxTitle(from),
+      yield* emittedTo(box),
     );
     if (!started && box.startingThreadId !== undefined && box.startingThreadId !== threadId) {
       // R4: another start asked for this Box's chat. The Box is that chat once T3 Code has it.
@@ -202,7 +218,12 @@ const make = Effect.gen(function* () {
       projectId: chat.location,
       ...deliveryMessageIds(delivery.id),
       threadId: box.threadId,
-      text: boxDeliveryMessage(box, delivery, from === null ? null : boxTitle(from)),
+      text: boxDeliveryMessage(
+        box,
+        delivery,
+        from === null ? null : boxTitle(from),
+        yield* emittedTo(box),
+      ),
       attachments: [],
       // The design: a Box that is working takes the message when its turn ends.
       mode: "queue",
@@ -276,7 +297,7 @@ const make = Effect.gen(function* () {
     }
     if (step.kind === "check") return yield* decide(step, delivery);
     if (step.kind === "humanApproval") return yield* askOwner(board, step, delivery);
-    // A Start sends along its Lines when it is run; nothing is delivered to it.
+    // A Start or a Hook sends along its Lines when it is run; nothing is delivered to it.
     yield* apply([{ type: "delivery.done", id: delivery.id }]);
     return "again" as const;
   });
@@ -416,6 +437,6 @@ const make = Effect.gen(function* () {
 
 /**
  * Runs the Board's flows for as long as the server runs. Needs the Board, its chat reader,
- * `BoardT3Code` and settings.
+ * `BoardT3Code`, `BoardHookEvents` and settings.
  */
 export const layer = Layer.effectDiscard(make);

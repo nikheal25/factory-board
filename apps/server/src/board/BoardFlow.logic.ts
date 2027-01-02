@@ -10,6 +10,14 @@ import type {
 } from "@t3tools/contracts/board";
 import { BOARD_HUMAN_APPROVAL } from "@t3tools/shared/board";
 import * as DateTime from "effect/DateTime";
+import type * as Schema from "effect/Schema";
+
+import {
+  redactHeaders,
+  redactQuery,
+  renderWebhookPrompt,
+  type WebhookRequest,
+} from "../scheduledTasks/webhookTemplate.ts";
 
 // The words and ids the Board uses when work flows along a Line (R9 to R12). Kept apart from the
 // service that asks T3 Code, so each rule is tested by itself.
@@ -72,19 +80,83 @@ function outputMessage(delivery: Pick<BoardDelivery, "text">, fromTitle: string 
 }
 
 /**
+ * R41: the event a Hook emits, in the shape T3 Code gives a webhook request
+ * (../scheduledTasks/webhookTemplate.ts), so a Box names its values as T3 Code's own prompts do:
+ * `body.…`, `headers.…`, `query.…`, `body` and `request`.
+ */
+export type BoardHookEvent = WebhookRequest;
+
+/** R41: the event of a Hook that a program started with `hook.fire`: `body` is what it sent. */
+export function hookEventOfBody(body: Schema.Json): BoardHookEvent {
+  return {
+    method: "POST",
+    path: "",
+    query: "",
+    headers: { "content-type": "application/json" },
+    bodyText: JSON.stringify(body),
+  };
+}
+
+/**
+ * R41: the event of a Hook that a webhook request started. The Board keeps an event on disk, so
+ * it keeps what T3 Code keeps of a request in its delivery log: no credential in a header or the query.
+ */
+export function hookEventOfRequest(request: WebhookRequest): BoardHookEvent {
+  return {
+    method: request.method,
+    path: request.path,
+    query: redactQuery(request.query),
+    headers: redactHeaders(request.headers),
+    bodyText: request.bodyText,
+  };
+}
+
+/**
+ * The id of the run a task of T3 Code's scheduler starts. T3 Code names one firing with a long
+ * key, and a run's thread group keeps only the start of an id, so the id is a digest of the key:
+ * two firings never share a group, and one firing that is asked twice is one run.
+ */
+export function hookRunId(fireKey: string): string {
+  return NodeCrypto.createHash("sha256").update(fireKey).digest("hex").slice(0, 32);
+}
+
+// R41, R42: the two variables a Box's prompt can name. There are no others ("but no custom"), so
+// any other `${…}`, such as one in code the prompt quotes, stays as it is written.
+const HOOK_VARIABLE = /\$\{hook\.([^{}]*)\}/g;
+const OUTPUT_VARIABLE = /\$\{output\}/g;
+const NO_EVENT: BoardHookEvent = { method: "", path: "", query: "", headers: {}, bodyText: "" };
+
+/**
+ * R41: a Box's prompt with each `${hook.…}` filled in from the event that started its run. T3
+ * Code's own renderer does it, so a value is framed and marked as untrusted the way a webhook
+ * task's prompt is. A value the event does not have, or a run no Hook started, leaves nothing.
+ */
+function withHookValues(
+  prompt: string,
+  hook: { readonly event: BoardHookEvent | null; readonly frameId: string },
+): string {
+  return renderWebhookPrompt(prompt, hook.event ?? NO_EVENT, hook.frameId, false, HOOK_VARIABLE)
+    .prompt;
+}
+
+/**
  * R10: the message a delivery puts in a Box's chat. A Box that has not run starts with its prompt
  * and the OUTPUT as input. A Box that has run gets the OUTPUT as a message in its same chat. A
  * delivery with no OUTPUT is a run (R20): the Box's own prompt, to start it or to run it again.
+ * R42: a prompt that names `${output}` has the OUTPUT there, and it is not added a second time.
  */
 export function boxDeliveryMessage(
   box: Pick<BoardBox, "prompt" | "threadId">,
   delivery: Pick<BoardDelivery, "text">,
   fromTitle: string | null,
+  hook: { readonly event: BoardHookEvent | null; readonly frameId: string },
 ): string {
-  const { prompt } = box;
-  if (delivery.text === "") return prompt;
-  const output = outputMessage(delivery, fromTitle);
-  if (box.threadId !== null) return output;
+  const output = delivery.text === "" ? null : outputMessage(delivery, fromTitle);
+  if (output !== null && box.threadId !== null) return output;
+  const written = withHookValues(box.prompt, hook);
+  // A function, so a `$` in the OUTPUT is not read as a replacement pattern.
+  const prompt = written.replace(OUTPUT_VARIABLE, () => delivery.text);
+  if (output === null || prompt !== written) return prompt;
   return prompt.trim() === "" ? output : `${prompt}\n\n${output}`;
 }
 

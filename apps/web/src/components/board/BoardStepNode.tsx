@@ -6,16 +6,18 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   BoardCheck,
   BoardDelivery,
+  BoardHook,
   BoardHumanApproval,
   BoardStart,
   BoardStep,
   BoardStepId,
 } from "@t3tools/contracts/board";
 import { BOARD_HUMAN_APPROVAL } from "@t3tools/shared/board";
-import { T, useGT, useMessages } from "gt-react";
+import { T, useGT, useLocale, useMessages } from "gt-react";
 import { ClockIcon, PencilIcon, Trash2Icon } from "lucide-react";
 import { memo, type ReactNode } from "react";
 
+import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import ChatMarkdown from "../ChatMarkdown";
 import { serverEnvironment } from "../../state/server";
@@ -26,6 +28,7 @@ import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
+import { hookWaitsFor } from "./boardHook.logic";
 import { BoardStepHandle } from "./BoardStepHandle";
 import { stepMoveGesture, useBoardStore } from "./boardStore";
 import { BOARD_CONTROL_PROPS } from "./useBoardPointerDrag";
@@ -408,6 +411,73 @@ export const BoardStartNode = memo(function BoardStartNode(props: StepNodeProps<
             name={gt`Start`}
             step={step}
             onEdit={null}
+          />
+        </>
+      ) : null}
+    </StepFrame>
+  );
+});
+
+/**
+ * R39: a Hook, drawn as the design draws a Start that has one: its name, what it waits for when
+ * pointed at, "Paused" while it starts nothing by itself, and a Run that starts its steps by hand.
+ * R38: what it starts is where its Lines lead.
+ */
+export const BoardHookNode = memo(function BoardHookNode(props: StepNodeProps<BoardHook>) {
+  const { environmentId, step, canEdit } = props;
+  const gt = useGT();
+  const messages = useMessages();
+  const locale = useLocale();
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const { runHook } = useRunBoard(environmentId);
+  const waitsFor = hookWaitsFor(step.trigger, timestampFormat, messages, locale);
+  return (
+    <StepFrame
+      canEdit={canEdit}
+      className="flex items-center gap-2 rounded-full border border-border bg-card ps-3 pe-2 shadow-xs"
+      environmentId={environmentId}
+      label={gt`Hook ${{ name: step.name }}: ${{ waitsFor }}`}
+      step={step}
+      onEdit={canEdit ? props.onEdit : null}
+    >
+      <ClockIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+      <SharedTooltipTrigger
+        label={waitsFor}
+        render={
+          <span
+            className="min-w-0 flex-1 truncate text-sm font-semibold"
+            dir={textDirection(step.name)}
+          >
+            {step.name}
+          </span>
+        }
+      />
+      {step.paused ? (
+        <Badge variant="secondary">
+          <T>Paused</T>
+        </Badge>
+      ) : null}
+      {canEdit ? (
+        <>
+          <SharedTooltipTrigger
+            label={gt`Run the steps after this now, in new chats`}
+            render={
+              <Button
+                {...BOARD_CONTROL_PROPS}
+                size="xs"
+                variant="outline"
+                onClick={() => void runHook(step.id)}
+              >
+                <T>Run</T>
+              </Button>
+            }
+          />
+          <StepControls
+            className="absolute end-3 -top-6"
+            environmentId={environmentId}
+            name={step.name}
+            step={step}
+            onEdit={props.onEdit}
           />
         </>
       ) : null}

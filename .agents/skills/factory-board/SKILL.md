@@ -1,6 +1,6 @@
 ---
 name: factory-board
-description: Read and change the Factory Board from outside the app. Use when asked to create or edit a canvas or Sub-canvas, add Boxes, Checks, Human approvals, Starts or Lines, run a Sub-canvas, or look at what the Board is doing.
+description: Read and change the Factory Board from outside the app. Use when asked to create or edit a canvas or Sub-canvas, add Boxes, Checks, Human approvals, Starts, Hooks or Lines, make something start by itself (on a pull request, a CI result, a time, a webhook or a script), run a Sub-canvas, or look at what the Board is doing.
 ---
 
 # Factory Board for agents
@@ -14,6 +14,8 @@ operations the web client sends, so the owner sees every change at once.
 - A **Human approval** holds the OUTPUT until the owner answers in T3 Code. Approve sends
   it on. No stops it there.
 - A **Start** is a step with no Line into it. Running it starts the steps after it.
+- A **Hook** is a step with no Line into it that starts the steps after it by itself:
+  at a time, when a webhook is called, or when a program someone wrote says so.
 - A **Sub-canvas** is a named group of steps that get one thing done. A step is part of
   it through `subCanvasId`. Its project (`location`) is the one the owner picks in its
   header. A Sub-canvas stored before a project was picked for it has no `location`: it
@@ -126,10 +128,13 @@ The others:
   with their Lines. The chats of its Boxes stay in T3 Code. Nothing undoes it.
 - `box.update` `{ id, x?, y?, subCanvasId?, prompt?, location?, model?, runtimeMode? }`, `box.remove` `{ id }`.
 - `step.update` `{ id, x?, y?, subCanvasId?, question?, model?, text? }`, `step.remove` `{ id }`.
+  For a Hook it also takes `name?, trigger?, gateScript?, location?, paused?` (see "Hooks").
 - `line.remove` `{ id }`.
 - `step.run` `{ id, runId }` runs one step: a Box starts a chat with its prompt, and a
-  Start sends along its Lines.
+  Start or a Hook sends along its Lines.
 - `subCanvas.run` `{ id, runId }` runs each step of the Sub-canvas that no Line points to.
+  It never starts at a Hook, and a step only a Hook leads to is not where it starts.
+- `hook.fire` `{ id, runId, body? }` starts what a Hook starts (see "Hooks").
 - Every run starts new chats. Each step the run reaches, which is where it starts and
   every step a Line leads to from there, starts afresh: a Box lets go of its chat and
   OUTPUT, a Check and a Human approval of their answer, and an OUTPUT still on its way
@@ -175,7 +180,7 @@ The others:
   `{ "instanceId": "devReplay", "model": "showcase" }`, for Boxes. A Check needs a real
   model; with `model: null` it uses the server's text generation model.
 - A Line from a Check needs `branch`: `"yes"` or `"no"`, one of each. No other Line has
-  a `branch`. No Line points to a Start, joins a step to itself, or repeats another.
+  a `branch`. No Line points to a Start or a Hook, joins a step to itself, or repeats another.
 - When a Box's turn finishes, its OUTPUT goes along every Line that leaves it. Into a
   Box with no chat, the chat starts with its prompt and the OUTPUT. Into a Box with a
   chat, it is a message in that same chat, so within one run a Line back goes into the
@@ -187,10 +192,107 @@ The others:
   While it is off, the OUTPUT stays on the step as a delivery with `failed`. The owner
   answers in T3 Code.
 
+## Hooks
+
+A Hook starts the steps its Lines lead to, by itself. It stands anywhere on the Board:
+in a Sub-canvas or in none. A Line from it can lead to a step of any Sub-canvas, so one
+Hook can start several Sub-canvases, and several Hooks can start the same one. What
+starts a Sub-canvas is every Hook with a Line into one of its steps.
+
+```json
+[
+  {
+    "type": "step.add",
+    "step": {
+      "kind": "hook",
+      "id": "new-pr",
+      "x": 30,
+      "y": 500,
+      "subCanvasId": null,
+      "name": "New PR",
+      "trigger": {
+        "type": "webhook",
+        "filters": [
+          { "path": "headers.x-github-event", "op": "equals", "value": "pull_request" },
+          { "path": "body.action", "op": "equals", "value": "opened" }
+        ]
+      },
+      "location": "<project id>",
+      "paused": false
+    }
+  },
+  { "type": "line.add", "line": { "id": "l5", "from": "new-pr", "to": "ci-build" } }
+]
+```
+
+`trigger` is what the Hook waits for:
+
+- `{ "type": "webhook", "filters"?, "maxDeliveryAgeMinutes"?, "dedupe"? }`: a request to
+  the Hook's address. A filter is `{ path, op, value }` with `op` `equals`, `notEquals`
+  or `startsWith` and a text `value`, `{ path, op: "in", value: [texts] }`, or
+  `{ path, op: "exists" }`. `path` is `body.<path>`, `headers.<name in lower case>` or
+  `query.<name>`. Every filter has to hold. True and false are compared as the texts
+  `"true"` and `"false"`. GitHub names the event in `headers.x-github-event` and sends
+  the rest in the body, which it has to send as `application/json`.
+- `{ "type": "interval", "everyMs": 900000 }`: every so often. The first start comes
+  one interval after the Hook is added.
+- `{ "type": "fixed_time", "timeOfDay": "09:00", "weekdays"?: [1, 2, 3, 4, 5] }`: at a
+  time of day, on the days given (0 is Sunday) or every day.
+- `{ "type": "once", "runAt": "2027-03-01T09:00:00.000Z" }`: once, at a time still to come.
+- `{ "type": "command" }`: nothing is watched. A program someone wrote sends `hook.fire`.
+  Its `location` can be `null`.
+
+T3 Code watches for every trigger but `command` with a scheduled task of its own, whose
+id is `board-hook:<hook id>`. It does so only while the Hook has a `location`: the
+project the task is of, and the folder a `gateScript` runs in. The Board keeps that
+task as the Hook says, so change the Hook, not the task.
+
+The address of a webhook Hook holds a token, which is all T3 Code checks: a Hook has no
+signature check. T3 Code shows the address only to the owner, so you make the Hook and
+he copies its address: on the Board he opens the Hook with Edit, and the address is in
+the form with a Copy button. No command or tool prints it. Anyone who can make the
+event happen starts the steps: for a public repository, add a filter such as
+`body.sender.login` to let only some people start them.
+
+`gateScript` is a shell command T3 Code runs in the project before each timed run
+(`interval`, `fixed_time`, `once`). The run starts only when it exits with 0. With
+`step.update`, `"gateScript": null` removes it. `"paused": true` keeps the Hook on the
+Board and starts nothing by itself.
+
+For a `command` Hook, whatever notices the event runs this, with a new `runId` each time:
+
+```sh
+t3 board apply '[{"type":"hook.fire","id":"new-pr","runId":"'"$(uuidgen)"'","body":{"pr":12}}]'
+```
+
+The client shows this command for a Hook, written for the server it is on, under
+Add → Hook → Bash, and as a crontab line and as a T3 Code workflow file (a new pull
+request, a new issue, or anything else a workflow can watch) under the other entries
+of "Written by you". `trigger.code` (`bash`, `cron`, `pullRequests`, `issues` or
+`workflow`) only says which of them the client shows for the Hook, and a Hook with no
+`code` is shown the Bash command; for `pullRequests` and `issues`, `location` is the
+project whose repository the file watches.
+
+- `hook.fire` on a paused Hook changes nothing. `step.run` on a Hook starts its steps
+  by hand, also while it is paused.
+- One start of a Hook is one run for each Sub-canvas its Lines lead into, each kept in
+  that Sub-canvas's `runs` as any run is, and one more run for the steps of no
+  Sub-canvas it starts. The same `runId` sent again while that run's first deliveries
+  are still on the Board starts nothing.
+- `body` is the event: any JSON. A Box's prompt names a value of the event that started
+  its run as `${hook.body.<path>}`, for example `${hook.body.pull_request.html_url}`.
+  For a webhook it also names `${hook.headers.<name>}`, `${hook.query.<name>}` and
+  `${hook.body}` for the whole body. A value the event does not have leaves nothing,
+  and a timed run (`interval`, `fixed_time`, `once`) has no event.
+  The values reach the agent marked as untrusted data.
+- A Box's prompt names the OUTPUT that reached it along a Line as `${output}`. A prompt
+  that does not name it gets the OUTPUT after the prompt, as before. There are no other
+  variables: any other `${…}` stays as written.
+
 ## Placing steps
 
 Coordinates are Board coordinates. Sizes: Box 300 × 176, Check 112 × 112, Human approval
-216 × 100, Start 200 × 62. The top 48 of a Sub-canvas hold its name. Put a step inside
+216 × 100, Start and Hook 200 × 62. The top 48 of a Sub-canvas hold its name. Put a step inside
 the area of the Sub-canvas it is part of, leave about 70 between steps, and place a new
 Sub-canvas where `t3 board show` shows free space.
 

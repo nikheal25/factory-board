@@ -23,6 +23,11 @@ import {
   zoomViewport,
 } from "@t3tools/client-runtime/board/canvas";
 import { editBoxRequest } from "@t3tools/client-runtime/board/box";
+import {
+  BOARD_HOOK_KINDS,
+  type BoardHookKind,
+  hookCodeWatchesProject,
+} from "@t3tools/client-runtime/board/hooks";
 import { linesBack, stepDeliveries } from "@t3tools/client-runtime/board/lines";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -30,6 +35,7 @@ import {
   type BoardBox,
   BoardBoxId,
   type BoardEditOperation,
+  type BoardHook,
   type BoardStep,
   BoardStepId,
   type BoardSubCanvasFile,
@@ -39,22 +45,41 @@ import {
   exportSubCanvas,
   importSubCanvasOperations,
   readSubCanvasFile,
+  subCanvasProject,
 } from "@t3tools/shared/board";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { DownloadIcon, FrameIcon, MinusIcon, PlusIcon } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { randomUUID } from "../../lib/utils";
 import { threadContextDropTargetProps, useThreadContextDrop } from "../chat/threadContextDrag";
 import { Button } from "../ui/button";
-import { Menu, MenuItem, MenuItemDetail, MenuItemLabel, MenuPopup, MenuTrigger } from "../ui/menu";
+import {
+  Menu,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuItemDetail,
+  MenuItemLabel,
+  MenuPopup,
+  MenuSub,
+  MenuSubPopup,
+  MenuSubTrigger,
+  MenuTrigger,
+} from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
 import { BoardAddChatDialog } from "./BoardAddChatDialog";
 import { BoardBoxNode } from "./BoardBoxNode";
+import { BoardHookDialog, type BoardHookDialogRequest } from "./BoardHookDialogs";
 import { BoardLineBeingDrawn, BoardLineNode } from "./BoardLines";
 import { BoardStepDialog, type BoardStepDialogRequest } from "./BoardStepDialog";
-import { BoardCheckNode, BoardHumanApprovalNode, BoardStartNode } from "./BoardStepNode";
+import {
+  BoardCheckNode,
+  BoardHookNode,
+  BoardHumanApprovalNode,
+  BoardStartNode,
+} from "./BoardStepNode";
 import { selectBoardViewport, useBoardStore } from "./boardStore";
 import { BoardSubCanvasNode } from "./BoardSubCanvasNode";
 import { readShownBoard, useApplyBoard } from "./useBoard";
@@ -192,7 +217,9 @@ export function BoardCanvas(props: {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lastPointer = useRef<{ readonly x: number; readonly y: number } | null>(null);
   const pan = useRef<{ readonly pointerId: number; x: number; y: number } | null>(null);
+  const messages = useMessages();
   const [stepDialog, setStepDialog] = useState<BoardStepDialogRequest | null>(null);
+  const [hookDialog, setHookDialog] = useState<BoardHookDialogRequest | null>(null);
   const [addingChat, setAddingChat] = useState<NewStepPlace | null>(null);
   const setViewport = useBoardStore((state) => state.setViewport);
   const selectLine = useBoardStore((state) => state.selectLine);
@@ -324,7 +351,9 @@ export function BoardCanvas(props: {
   };
   const editStep = (id: BoardStepId) => {
     const step = readShownBoard(environmentId)?.steps.find((candidate) => candidate.id === id);
-    if (step !== undefined && step.kind !== "start") setStepDialog({ mode: "edit", step });
+    if (step === undefined || step.kind === "start") return;
+    if (step.kind === "hook") setHookDialog({ mode: "edit", hook: step });
+    else setStepDialog({ mode: "edit", step });
   };
   /**
    * Where a step added from the tools goes, as in the design: inside the given Sub-canvas, or
@@ -381,6 +410,45 @@ export function BoardCanvas(props: {
         },
       },
     ]);
+  };
+  /**
+   * R39: adds a Hook of the kind picked in the list. What T3 Code has a form for opens in that
+   * form and is on the Board once it is saved; what a person writes is on the Board at once, and
+   * what to write is shown, as the design does.
+   */
+  const addHook = (kind: BoardHookKind) => {
+    const place = newStepPlace("hook", null);
+    const shown = readShownBoard(environmentId);
+    // R32: a Hook in a Sub-canvas opens on that Sub-canvas's project, as a new Box does.
+    const project =
+      (shown !== null && place.subCanvasId !== null
+        ? subCanvasProject(shown, place.subCanvasId)
+        : null) ??
+      readBoardHomeProject(environmentId)?.id ??
+      null;
+    if ("form" in kind) {
+      // Where it goes is settled when it is saved: the Board can change while it is set up.
+      setHookDialog({
+        mode: "add",
+        kind,
+        project,
+        openedAt: Date.now(),
+        place: () => newStepPlace("hook", null),
+      });
+      return;
+    }
+    const hook: BoardHook = {
+      kind: "hook",
+      id: BoardStepId.make(randomUUID()),
+      ...place.at,
+      subCanvasId: place.subCanvasId,
+      name: messages(kind.title),
+      trigger: { type: "command", code: kind.code },
+      location: hookCodeWatchesProject(kind.code) ? project : null,
+      paused: false,
+    };
+    void apply([...place.before, { type: "step.add", step: hook }]);
+    setHookDialog({ mode: "edit", hook });
   };
   const addSubCanvas = () => {
     const centre = viewCentre();
@@ -529,6 +597,29 @@ export function BoardCanvas(props: {
                     <T>Starts the steps after it by hand</T>
                   </MenuItemDetail>
                 </MenuItem>
+                <MenuSub>
+                  <MenuSubTrigger>
+                    <MenuItemLabel>
+                      <T>Hook</T>
+                    </MenuItemLabel>
+                    <MenuItemDetail>
+                      <T>Starts the steps after it by itself</T>
+                    </MenuItemDetail>
+                  </MenuSubTrigger>
+                  <MenuSubPopup>
+                    {BOARD_HOOK_KINDS.map((group) => (
+                      <MenuGroup key={group.title}>
+                        <MenuGroupLabel>{messages(group.title)}</MenuGroupLabel>
+                        {group.kinds.map((kind) => (
+                          <MenuItem key={kind.title} onClick={() => addHook(kind)}>
+                            <MenuItemLabel>{messages(kind.title)}</MenuItemLabel>
+                            <MenuItemDetail>{messages(kind.detail)}</MenuItemDetail>
+                          </MenuItem>
+                        ))}
+                      </MenuGroup>
+                    ))}
+                  </MenuSubPopup>
+                </MenuSub>
                 <MenuItem
                   onClick={() =>
                     setStepDialog({ mode: "add", kind: "check", ...newStepPlace("check", null) })
@@ -708,6 +799,8 @@ export function BoardCanvas(props: {
               <BoardCheckNode key={step.id} step={step} {...shared} />
             ) : step.kind === "humanApproval" ? (
               <BoardHumanApprovalNode key={step.id} step={step} {...shared} />
+            ) : step.kind === "hook" ? (
+              <BoardHookNode key={step.id} step={step} {...shared} />
             ) : (
               <BoardStartNode key={step.id} step={step} {...shared} />
             );
@@ -725,6 +818,15 @@ export function BoardCanvas(props: {
           environmentId={environmentId}
           request={stepDialog}
           onClose={() => setStepDialog(null)}
+        />
+      )}
+      {hookDialog === null ? null : (
+        <BoardHookDialog
+          environmentId={environmentId}
+          // A dialog opened for another Hook starts from that Hook.
+          key={hookDialog.mode === "edit" ? hookDialog.hook.id : "add"}
+          request={hookDialog}
+          onClose={() => setHookDialog(null)}
         />
       )}
       {addingChat === null ? null : (

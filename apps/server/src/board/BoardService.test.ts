@@ -5,6 +5,7 @@ import {
   type BoardBox,
   BoardBoxId,
   BoardLineId,
+  BoardStepId,
   type BoardStreamItem,
   type BoardSubCanvas,
   BoardSubCanvasId,
@@ -21,6 +22,7 @@ import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import * as BoardChatReader from "./BoardChatReader.ts";
+import * as BoardHookEvents from "./BoardHookEvents.ts";
 import * as BoardService from "./BoardService.ts";
 
 const location = ProjectId.make("project-1");
@@ -68,7 +70,7 @@ const layerStateWith = (chat: ChatNow) =>
 const layerState = layerStateWith({ working: false, latest: null });
 
 const withBoard = <A, E>(effect: Effect.Effect<A, E, BoardService.BoardService>) =>
-  effect.pipe(Effect.provide(BoardService.layer));
+  effect.pipe(Effect.provide(BoardService.layer.pipe(Layer.provide(BoardHookEvents.layer))));
 
 const snapshot = Effect.gen(function* () {
   const board = yield* BoardService.BoardService;
@@ -330,6 +332,75 @@ describe("BoardService", () => {
           }),
         ),
       ),
+  );
+
+  it.effect(
+    "R41: the event a program sends with hook.fire is kept for its run, and is not told to the clients",
+    () =>
+      Effect.gen(function* () {
+        const review = { ...box, id: BoardBoxId.make("review") };
+        const hook = {
+          kind: "hook" as const,
+          id: BoardStepId.make("new-pr"),
+          x: 0,
+          y: 0,
+          subCanvasId: null,
+          name: "New pull request",
+          trigger: { type: "command" as const },
+          location: null,
+          paused: false,
+        };
+        const fire = (runId: string, number: number) =>
+          ({ type: "hook.fire", id: hook.id, runId, body: { pull_request: { number } } }) as const;
+
+        const { told, first, dropped, second } = yield* Effect.gen(function* () {
+          const board = yield* BoardService.BoardService;
+          const events = yield* BoardHookEvents.BoardHookEvents;
+          yield* board.apply([
+            { type: "box.add", box: review },
+            { type: "step.add", step: hook },
+            {
+              type: "line.add",
+              line: { id: BoardLineId.make("l1"), from: hook.id, to: review.id },
+            },
+          ]);
+          const subscribed = yield* Deferred.make<void>();
+          const changes = yield* board.subscribe().pipe(
+            Stream.tap(() => Deferred.succeed(subscribed, undefined)),
+            Stream.take(2),
+            Stream.runCollect,
+            Effect.forkChild,
+          );
+          yield* Deferred.await(subscribed);
+          yield* board.apply([fire("a", 7)]);
+          const first = yield* events.read("factory-board-run-a");
+          // The Box is of the next run now, so nothing can start with the first event any more.
+          yield* board.apply([fire("b", 8)]);
+          return {
+            told: yield* Fiber.join(changes),
+            first,
+            dropped: yield* events.read("factory-board-run-a"),
+            second: yield* events.read("factory-board-run-b"),
+          };
+        }).pipe(
+          Effect.provide(
+            BoardService.layer.pipe(
+              Layer.provideMerge(BoardHookEvents.layer),
+              Layer.provide(layerState),
+            ),
+          ),
+        );
+
+        assert.strictEqual(first?.bodyText, '{"pull_request":{"number":7}}');
+        assert.strictEqual(second?.bodyText, '{"pull_request":{"number":8}}');
+        assert.isNull(dropped);
+        const item = told[1];
+        if (item?.type !== "operations") return assert.fail("the change was not told");
+        assert.deepStrictEqual(
+          item.operations.map(({ type, ...rest }) => [type, "body" in rest]),
+          [["hook.fire", false]],
+        );
+      }),
   );
 
   it.effect("R2: a Board file that cannot be decoded is reported and left as it is", () =>

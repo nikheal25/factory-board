@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -24,6 +25,7 @@ import type { ThreadManagementSendInput } from "../orchestration-v2/ThreadManage
 import * as ServerSettings from "../serverSettings.ts";
 import * as BoardChatReader from "./BoardChatReader.ts";
 import * as BoardFlow from "./BoardFlow.ts";
+import * as BoardHookEvents from "./BoardHookEvents.ts";
 import * as BoardService from "./BoardService.ts";
 import * as BoardT3Code from "./BoardT3Code.ts";
 
@@ -123,14 +125,18 @@ const layerT3 = (t3: T3) =>
   );
 
 const layerState = ServerConfig.layerTest(process.cwd(), { prefix: "t3-board-flow-test-" }).pipe(
-  Layer.provideMerge(NodeServices.layer),
+  Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom)),
 );
 
 // One run of the server: the Board from the state directory, and the flow over it.
 const serving = <A, E>(t3: T3, effect: Effect.Effect<A, E, BoardService.BoardService>) =>
   effect.pipe(
     Effect.provide(
-      BoardFlow.layer.pipe(Layer.provideMerge(BoardService.layer), Layer.provide(layerT3(t3))),
+      BoardFlow.layer.pipe(
+        Layer.provideMerge(BoardService.layer),
+        Layer.provide(layerT3(t3)),
+        Layer.provideMerge(BoardHookEvents.layer),
+      ),
     ),
   );
 
@@ -586,6 +592,76 @@ describe("BoardFlow", () => {
         assert.strictEqual(first.projectId, location);
         assert.strictEqual(again.commandId, first.commandId);
         assert.strictEqual(again.projectId, location);
+      }).pipe(Effect.provide(layerState)),
+  );
+
+  it.effect(
+    "R41, R42: the Boxes of a run a Hook started get the event's values, and the next Box the OUTPUT",
+    () =>
+      Effect.gen(function* () {
+        const t3 = yield* makeT3;
+
+        const [first, second] = yield* serving(
+          t3,
+          Effect.gen(function* () {
+            yield* apply([
+              {
+                type: "box.add",
+                box: box("review", "Review pull request ${hook.body.pull_request.number}.", null),
+              },
+              {
+                type: "box.add",
+                box: box(
+                  "post",
+                  "Post this for #${hook.body.pull_request.number}: ${output}",
+                  null,
+                ),
+              },
+              {
+                type: "step.add",
+                step: {
+                  kind: "hook",
+                  id: BoardStepId.make("new-pr"),
+                  x: 0,
+                  y: 0,
+                  subCanvasId: null,
+                  name: "New pull request",
+                  trigger: { type: "command" },
+                  location: null,
+                  paused: false,
+                },
+              },
+              line("l1", "new-pr", "review"),
+              line("l2", "review", "post"),
+              // What a program people wrote sends: the Hook's id and the event.
+              {
+                type: "hook.fire",
+                id: BoardStepId.make("new-pr"),
+                runId: "pr-7",
+                body: { pull_request: { number: 7 } },
+              },
+            ]);
+            const started = yield* Queue.take(t3.launched);
+            const threadId = started.threadId ?? assert.fail("the chat has no id");
+            yield* boardWhen((board) => board.boxes[0]?.threadId === threadId);
+            yield* finishTurn(t3, threadId, {
+              runId: RunId.make("turn-1"),
+              ordinal: 1,
+              text: "Looks fine.",
+            });
+            return [started, yield* Queue.take(t3.launched)] as const;
+          }),
+        );
+
+        const framed = /^Review pull request <(webhook-data-[0-9a-f]{12})>7<\/\1>\./;
+        assert.match(first.initialMessage?.text ?? "", framed);
+        assert.match(
+          second.initialMessage?.text ?? "",
+          /^Post this for #<(webhook-data-[0-9a-f]{12})>7<\/\1>: Looks fine\./,
+        );
+        // R30: both chats are in the one run's group.
+        assert.strictEqual(first.group?.id, "factory-board-run-pr-7");
+        assert.strictEqual(second.group?.id, "factory-board-run-pr-7");
       }).pipe(Effect.provide(layerState)),
   );
 

@@ -43,6 +43,8 @@ const STEP_SIZES = {
   check: { width: 112, height: 112 },
   humanApproval: { width: 216, height: 100 },
   start: { width: 200, height: 62 },
+  // R39, R24: a Hook is drawn as the design draws a Start.
+  hook: { width: 200, height: 62 },
 } as const;
 
 /** The size a Box or other step is drawn at. */

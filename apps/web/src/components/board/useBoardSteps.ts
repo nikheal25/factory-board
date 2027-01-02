@@ -15,10 +15,12 @@ import {
   type BoardSubCanvas,
 } from "@t3tools/contracts/board";
 import {
+  beginsFlow,
   type BoardRunTarget,
   boardStep,
   boxChatIsKept,
   isBoardBox,
+  isBoardHook,
   stepsRunReaches,
 } from "@t3tools/shared/board";
 import { useGT } from "gt-react";
@@ -97,7 +99,7 @@ export function useStepMove(
 }
 
 /**
- * Returns the function that removes a Check, a Human approval or a Start, once the owner said yes
+ * Returns the function that removes a Check, a Human approval, a Start or a Hook, once the owner said yes
  * in T3 Code's own confirm box (../../confirmDialog.ts).
  */
 export function useRemoveStep(environmentId: EnvironmentId) {
@@ -137,8 +139,9 @@ export function useDrawLine(environmentId: EnvironmentId) {
     toastManager.add({
       type: "info",
       title: gt`No Line was drawn`,
-      description:
-        !isBoardBox(target) && target.kind === "start"
+      description: isBoardHook(target)
+        ? gt`A Hook begins a flow, so no Line points to it.`
+        : beginsFlow(target)
           ? gt`A Start begins a flow, so no Line points to it.`
           : gt`A Check has one Line for yes and one for no.`,
     });
@@ -192,15 +195,17 @@ export function useRunBoard(environmentId: EnvironmentId) {
     const api = readLocalApi();
     if (board === null || !api) return;
     const reached = stepsRunReaches(board, target);
-    // A Start does no work itself: a run that reaches nothing else starts nothing.
-    if (!reached.some((step) => isBoardBox(step) || step.kind !== "start")) {
+    // A Start and a Hook do no work themselves: a run that reaches nothing else starts nothing.
+    if (!reached.some((step) => !beginsFlow(step))) {
       toastManager.add({
         type: "info",
         title: gt`Nothing to start`,
         description:
           target.type === "subCanvas.run"
             ? gt`Run starts the steps that no Line points to. This sub-canvas has none.`
-            : gt`No Line leaves this Start.`,
+            : isBoardHook(boardStep(board, target.id))
+              ? gt`No Line leaves this Hook.`
+              : gt`No Line leaves this Start.`,
       });
       return;
     }
@@ -239,6 +244,8 @@ export function useRunBoard(environmentId: EnvironmentId) {
           : gt`Run "${{ name: subCanvas.name.trim() }}"?`,
       ),
     runStart: (id: BoardStepId) => run({ type: "step.run", id }, gt`Run from this Start?`),
+    // R36: the run of a Hook by hand. It starts what the Hook starts, also while it is paused.
+    runHook: (id: BoardStepId) => run({ type: "step.run", id }, gt`Run from this Hook?`),
     runBox: (id: BoardStepId) => run({ type: "step.run", id }, gt`Run this Box again?`),
   };
 }
