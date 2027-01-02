@@ -204,6 +204,38 @@ it("keeps a held side popup in place when its trigger moves as the pointer enter
   expect(popup.getBoundingClientRect().left).toBeCloseTo(popupLeft, 0);
 });
 
+it("jumps to a trigger of another side without sweeping over it", async () => {
+  await using screen = await render(
+    <SharedTooltipProvider>
+      <div className="flex w-60 flex-col gap-4 p-20">
+        <SharedTooltipTrigger label="Copy the ID" render={<button type="button" />}>
+          Copy
+        </SharedTooltipTrigger>
+        <SharedTooltipTrigger label="The name in full" side="bottom" render={<p />}>
+          Name
+        </SharedTooltipTrigger>
+      </div>
+    </SharedTooltipProvider>,
+  );
+  await userEvent.hover(screen.getByText("Name"));
+  await expect.element(page.getByText("The name in full")).toBeVisible();
+  await vi.waitFor(() => expect(document.getAnimations()).toEqual([]));
+
+  const swept: string[] = [];
+  using listening = new DisposableStack();
+  const listener = (event: TransitionEvent) => {
+    if (event.target instanceof Element && event.target.matches('[data-slot="tooltip-positioner"]'))
+      swept.push(event.propertyName);
+  };
+  document.addEventListener("transitionrun", listener);
+  listening.defer(() => document.removeEventListener("transitionrun", listener));
+
+  await userEvent.hover(screen.getByRole("button", { name: "Copy" }));
+  await expect.element(page.getByText("Copy the ID")).toBeVisible();
+  await vi.waitFor(() => expect(document.getAnimations()).toEqual([]));
+  expect(swept).toEqual([]);
+});
+
 it("shows a disabled-reason tooltip on a disabled trigger that opts in", async () => {
   await using screen = await render(
     <SharedTooltipProvider>

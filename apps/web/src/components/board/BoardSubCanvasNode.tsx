@@ -10,8 +10,6 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { BoardSubCanvas, BoardSubCanvasId } from "@t3tools/contracts/board";
 import { exportSubCanvas } from "@t3tools/shared/board";
 import { T, useGT, useMessages } from "gt-react";
-
-import { toastManager } from "../ui/toast";
 import {
   CopyIcon,
   EllipsisIcon,
@@ -25,12 +23,15 @@ import { memo, useRef, useState } from "react";
 
 import { cn } from "../../lib/utils";
 import { PROJECT_ICON_COLORS } from "../../projectIconColors";
+import { textDirection } from "../../textDirection";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { toastManager } from "../ui/toast";
 import { subCanvasColourClass } from "./boardColours";
+import { BoardId } from "./BoardId";
 import { subCanvasGesture, useBoardStore } from "./boardStore";
 import { BoardSubCanvasHistory } from "./BoardSubCanvasHistory";
 import { BoardSubCanvasLocation } from "./BoardSubCanvasLocation";
@@ -80,15 +81,16 @@ function SubCanvasColours(props: {
           />
         </button>
       ))}
-      <Button
-        aria-pressed={props.colour === null}
-        className="ms-1"
-        size="xs"
-        variant={props.colour === null ? "secondary" : "ghost"}
-        onClick={() => props.onPick(null)}
-      >
-        {gt`No colour`}
-      </Button>
+      <div className="ms-1">
+        <Button
+          aria-pressed={props.colour === null}
+          size="xs"
+          variant={props.colour === null ? "secondary" : "ghost"}
+          onClick={() => props.onPick(null)}
+        >
+          {gt`No colour`}
+        </Button>
+      </div>
     </div>
   );
 }
@@ -234,9 +236,15 @@ export const BoardSubCanvasNode = memo(function BoardSubCanvasNode(props: {
             }
           />
         ) : null}
-        <div
-          className="min-w-24 flex-1 rounded-md text-sm font-medium focus-within:bg-background/80"
-          {...BOARD_CONTROL_PROPS}
+        <SharedTooltipTrigger
+          disabled={name === "" || nameDraft !== null}
+          label={<span dir={textDirection(name)}>{name}</span>}
+          render={
+            <div
+              className="min-w-18 flex-1 rounded-md text-sm font-medium focus-within:bg-background/80 [&_input]:text-ellipsis"
+              {...BOARD_CONTROL_PROPS}
+            />
+          }
         >
           <Input
             unstyled
@@ -252,6 +260,10 @@ export const BoardSubCanvasNode = memo(function BoardSubCanvasNode(props: {
               if (event.key === "Enter" || event.key === "Escape") event.currentTarget.blur();
             }}
           />
+        </SharedTooltipTrigger>
+        {/* R48: room for a short id whole. The name gives way first, then a long id, then the project. */}
+        <div className="flex min-w-24 shrink-[99]">
+          <BoardId id={subCanvas.id} what="subCanvas" />
         </div>
         {/* R32: T3 Code's own project dropdown. A connection that cannot change the Board reads
             the project as a label. */}

@@ -43,6 +43,8 @@ const STEP_SIZES = {
   check: { width: 112, height: 112 },
   humanApproval: { width: 216, height: 100 },
   start: { width: 200, height: 62 },
+  // R46: the design's Start, made wider for the Trigger's type and what it waits for.
+  trigger: { width: 280, height: 62 },
 } as const;
 
 /** The size a Box or other step is drawn at. */
@@ -53,8 +55,21 @@ export function stepSize(step: BoardBox | BoardStep): {
   return isBoardBox(step) ? BOARD_BOX_SIZE : STEP_SIZES[step.kind];
 }
 
+/** What can be added to the Board as one step: a Box, or a step of another kind. */
+export type NewStepKind = BoardStep["kind"] | "box";
+
+/**
+ * Where a step that is being added goes, and the Sub-canvas it becomes part of. Send `before`
+ * ahead of it in the same batch: it is the Sub-canvas growing to hold the step.
+ */
+export interface NewStepPlace {
+  readonly at: BoardPoint;
+  readonly subCanvasId: BoardSubCanvasId | null;
+  readonly before: ReadonlyArray<BoardEditOperation>;
+}
+
 /** The size a step of a kind is drawn at, for one that is about to be added. */
-export function stepSizeOfKind(kind: BoardStep["kind"] | "box"): {
+export function stepSizeOfKind(kind: NewStepKind): {
   readonly width: number;
   readonly height: number;
 } {
@@ -379,6 +394,20 @@ export function stepAt(
   );
 }
 
+/**
+ * Whether a Line from a step, let go at `point` where no step is, was meant for the Sub-canvas
+ * there. In the step's own Sub-canvas it was not: letting go on empty space gives the Line up, as
+ * in the design (R24).
+ */
+export function lineIsForSubCanvas(
+  board: Pick<Board, "subCanvases" | "boxes" | "steps">,
+  from: BoardStepId,
+  point: BoardPoint,
+): boolean {
+  const over = subCanvasAt(board.subCanvases, point);
+  return over !== null && over.id !== boardStep(board, from)?.subCanvasId;
+}
+
 // Screen pixels left clear around the Board when it is fitted to its page.
 const FIT_MARGIN = 48;
 
@@ -477,22 +506,45 @@ export function cascadedPositions(point: BoardPoint, count: number): ReadonlyArr
   }));
 }
 
+// The design's `freeOut` (docs/factory-board/poc.html): the places it tries, and the room it keeps.
+const OUTSIDE_STEP = 48;
+const OUTSIDE_REACH = { across: 14, down: 10 } as const;
+const OUTSIDE_GAP = { steps: 14, subCanvases: 16, belowEverything: 40 } as const;
+const OUTSIDE_PLACES = Array.from({ length: OUTSIDE_REACH.across * 2 + 1 }, (_, across) =>
+  Array.from({ length: OUTSIDE_REACH.down * 2 + 1 }, (_, down) => ({
+    x: (across - OUTSIDE_REACH.across) * OUTSIDE_STEP,
+    y: (down - OUTSIDE_REACH.down) * OUTSIDE_STEP,
+  })),
+)
+  .flat()
+  .sort((a, b) => Math.hypot(a.x, a.y) - Math.hypot(b.x, b.y));
+
 /**
- * Where something added from the toolbar goes: `point`, or the first step down and to the right
- * of it at which nothing already starts, so it does not hide what was added before it.
+ * Where a step added outside every Sub-canvas goes, as in the design (R24): centred on `centre`,
+ * or at the nearest place clear of every step and Sub-canvas. When none near is clear, below
+ * everything, at its left edge.
  */
-export function freePosition(point: BoardPoint, taken: ReadonlyArray<BoardPoint>): BoardPoint {
-  let candidate = point;
-  while (taken.some((other) => other.x === candidate.x && other.y === candidate.y)) {
-    const next = {
-      x: candidate.x + BOARD_KEYBOARD_STEP * 2,
-      y: candidate.y + BOARD_KEYBOARD_STEP * 2,
-    };
-    // So far from the origin that a step is below what a number can hold: there is no next place.
-    if (next.x === candidate.x && next.y === candidate.y) break;
-    candidate = next;
+export function freePlaceOutside(
+  centre: BoardPoint,
+  size: { readonly width: number; readonly height: number },
+  board: Pick<Board, "subCanvases" | "boxes" | "steps">,
+): BoardPoint {
+  const steps = boardSteps(board).map(stepArea);
+  const first = positionCentredOn(centre, size);
+  for (const offset of OUTSIDE_PLACES) {
+    const area = { x: Math.round(first.x + offset.x), y: Math.round(first.y + offset.y), ...size };
+    const taken =
+      steps.some((other) => near(area, other, OUTSIDE_GAP.steps)) ||
+      board.subCanvases.some((other) => near(area, other, OUTSIDE_GAP.subCanvases));
+    if (!taken) return { x: area.x, y: area.y };
   }
-  return candidate;
+  const everything = [...steps, ...board.subCanvases];
+  return {
+    x: Math.min(...everything.map((other) => other.x)),
+    y: Math.round(
+      Math.max(...everything.map((other) => other.y + other.height)) + OUTSIDE_GAP.belowEverything,
+    ),
+  };
 }
 
 /** The view, at the same zoom, with an area of the Board in the middle of the page. */
@@ -508,12 +560,40 @@ export function centredViewport(
   };
 }
 
+// The design's `centreOn` (docs/factory-board/poc.html): the least zoom a step is centred at.
+const CENTRED_STEP_LEAST_ZOOM = 0.8;
+
+/**
+ * R24: the view after a step is added, as the design's `addNode` makes it: unchanged while `area`
+ * is wholly inside `view`, the screen rectangle of the page that is in view, and else centred on
+ * it in the page, at no less than the design's zoom.
+ */
+export function viewportShowingNewStep(
+  viewport: BoardViewport,
+  area: BoardArea,
+  view: BoardArea,
+  page: { readonly width: number; readonly height: number },
+): BoardViewport {
+  const from = screenToBoard(viewport, view);
+  const to = screenToBoard(viewport, { x: view.x + view.width, y: view.y + view.height });
+  const whole =
+    area.x >= from.x &&
+    area.y >= from.y &&
+    area.x + area.width <= to.x &&
+    area.y + area.height <= to.y;
+  if (whole) return viewport;
+  const zoom = Math.max(viewport.zoom, CENTRED_STEP_LEAST_ZOOM);
+  return centredViewport({ ...viewport, zoom }, area, page);
+}
+
 // The design's `freeIn`: how far a step stays from a Sub-canvas's edges and from its name, how
 // far apart the places it tries are, and how much room it keeps from the steps already there.
 const SUB_CANVAS_INSET = 20;
 const SUB_CANVAS_HEADER = 58;
 const PLACE_STEP = 24;
 const PLACE_GAP = 14;
+// The design's `freeIn`: how far a step is above the bottom of the Sub-canvas that grew for it.
+const GROWN_PLACE_BOTTOM = 16;
 
 /**
  * Where a step added to a Sub-canvas goes, as in the design: the first place inside it that is
@@ -547,7 +627,7 @@ export function freePlaceInSubCanvas(
   const height = subCanvas.height + size.height + SUB_CANVAS_INSET + PLACE_GAP;
   return {
     x: subCanvas.x + SUB_CANVAS_INSET,
-    y: subCanvas.y + height - size.height - PLACE_GAP,
+    y: subCanvas.y + height - size.height - GROWN_PLACE_BOTTOM,
     height,
   };
 }
@@ -576,6 +656,30 @@ export function growSubCanvasOperations(
       .filter((step) => step.subCanvasId === null && step.y >= bottom - 1)
       .map((step) => placeOperation(step, { x: step.x, y: step.y + by })),
   ];
+}
+
+/**
+ * R24: the design's place for a step that is added: `freeIn` in the Sub-canvas `into`, `freeOut`
+ * near `centre` for null or a Sub-canvas that is gone. Call it when the step is saved, with the
+ * Board as it is then: other clients and agents change the Board while the step is written.
+ */
+export function newStepPlace(
+  board: Pick<Board, "subCanvases" | "boxes" | "steps">,
+  kind: NewStepKind,
+  centre: BoardPoint,
+  into: BoardSubCanvasId | null,
+): NewStepPlace {
+  const size = stepSizeOfKind(kind);
+  const subCanvas = board.subCanvases.find((candidate) => candidate.id === into);
+  if (subCanvas === undefined) {
+    return { at: freePlaceOutside(centre, size, board), subCanvasId: null, before: [] };
+  }
+  const { height, ...at } = freePlaceInSubCanvas(subCanvas, size, boardSteps(board).map(stepArea));
+  return {
+    at,
+    subCanvasId: subCanvas.id,
+    before: growSubCanvasOperations(board, subCanvas.id, height),
+  };
 }
 
 /** A rectangle of the Board, in Board coordinates. */

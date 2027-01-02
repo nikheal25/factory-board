@@ -8,9 +8,10 @@ import type {
   BoardOperation,
   BoardStepId,
 } from "@t3tools/contracts/board";
-import { BOARD_THREAD_GROUP, boardStep, boxStartIds, isBoardBox } from "@t3tools/shared/board";
+import { boardStep, boxStartIds, isBoardBox, namesTriggerValue } from "@t3tools/shared/board";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Cause from "effect/Cause";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -20,23 +21,44 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import { firstLineTitle } from "../mcp/firstLineTitle.ts";
+import { PROMPT_TOO_LONG } from "../scheduledTasks/ScheduledTaskService.ts";
 import { forkParked, withoutParentSpan } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as BoardChatReader from "./BoardChatReader.ts";
 import {
-  boxDeliveryMessage,
   boxTitle,
+  chatGroup,
   checkPrompt,
+  deliveryMessage,
   deliveryMessageIds,
   deliveryThreadId,
+  deliveryUsesPrompt,
+  isTooLongToSend,
   readCheckAnswer,
 } from "./BoardFlow.logic.ts";
 import * as BoardService from "./BoardService.ts";
 import * as BoardT3Code from "./BoardT3Code.ts";
+import * as BoardTriggerEvents from "./BoardTriggerEvents.ts";
 
 // `again`: the Board changed, look at this step's deliveries again. `waiting`: nothing more can
 // be done for this step until the Board changes.
 type Handled = "again" | "waiting";
+
+// As many as T3 Code frames the values of a webhook with (../scheduledTasks/ScheduledTaskService.ts).
+const FRAME_ID_BYTES = 6;
+
+const BOX_IS_NOT_READY = "The Box needs a prompt, a location and a model to start.";
+const BOX_PROMPT_LEAVES_NOTHING = "The Box's prompt names only values that this run does not have.";
+const OUTPUT_IS_TOO_LONG = "The OUTPUT that reached the Box is too long.";
+
+// T3 Code refuses a message with nothing in it and one that is too long. Null: it takes this one.
+const whyNotSent = (box: BoardBox, delivery: BoardDelivery, text: string): string | null => {
+  if (text.trim() === "") {
+    return box.prompt.trim() === "" ? BOX_IS_NOT_READY : BOX_PROMPT_LEAVES_NOTHING;
+  }
+  if (!isTooLongToSend(text)) return null;
+  return deliveryUsesPrompt(box, delivery) ? PROMPT_TOO_LONG : OUTPUT_IS_TOO_LONG;
+};
 
 const reasonOf = (cause: Cause.Cause<unknown>): string => {
   const error = Cause.squash(cause);
@@ -53,6 +75,8 @@ const make = Effect.gen(function* () {
   const chats = yield* BoardChatReader.BoardChatReader;
   const t3 = yield* BoardT3Code.BoardT3Code;
   const settings = yield* ServerSettings.ServerSettingsService;
+  const events = yield* BoardTriggerEvents.BoardTriggerEvents;
+  const random = yield* SecureRandom.SecureRandom;
   const scope = yield* Effect.scope;
 
   // One slot: a change while the deliveries are looked at means look once more, however many.
@@ -105,20 +129,49 @@ const make = Effect.gen(function* () {
     return from !== undefined && isBoardBox(from) ? from : null;
   };
 
+  // R41: a Box can be of a newer run than the OUTPUT on its way to it is.
+  const runOf = (box: BoardBox, delivery: BoardDelivery) => delivery.run ?? box.run;
+
+  const triggerValuesOf = Effect.fn("BoardFlow.triggerValuesOf")(function* (
+    box: BoardBox,
+    delivery: BoardDelivery,
+  ) {
+    const run = runOf(box, delivery);
+    const named = deliveryUsesPrompt(box, delivery) && namesTriggerValue(box.prompt);
+    return {
+      event: named && run !== undefined ? yield* events.read(run.id) : null,
+      frameId: Buffer.from(yield* random.randomBytes(FRAME_ID_BYTES)).toString("hex"),
+    };
+  });
+
+  const messageFor = Effect.fn("BoardFlow.messageFor")(function* (
+    box: BoardBox,
+    delivery: BoardDelivery,
+    from: BoardBox | null,
+  ) {
+    const { text, missing } = deliveryMessage(
+      box,
+      delivery,
+      from === null ? null : boxTitle(from),
+      yield* triggerValuesOf(box, delivery),
+    );
+    if (missing.length > 0) {
+      yield* Effect.logWarning("A Box's prompt names values that its run does not have", {
+        box: box.id,
+        missing,
+      });
+    }
+    return text;
+  });
+
   const startBox = Effect.fn("BoardFlow.startBox")(function* (
     board: Board,
     box: BoardBox,
     delivery: BoardDelivery,
   ) {
-    const from = sender(board, delivery);
     const threadId = deliveryThreadId(delivery.id);
     // The chat is this delivery's own when T3 Code reported it before the start was answered.
     const started = box.threadId === threadId;
-    const text = boxDeliveryMessage(
-      { ...box, threadId: null },
-      delivery,
-      from === null ? null : boxTitle(from),
-    );
     if (!started && box.startingThreadId !== undefined && box.startingThreadId !== threadId) {
       // R4: another start asked for this Box's chat. The Box is that chat once T3 Code has it.
       const chat = yield* chats.read(box.startingThreadId);
@@ -127,9 +180,12 @@ const make = Effect.gen(function* () {
       return "again" as const;
     }
     const { location, model } = box;
-    if (location === null || model === null || text.trim() === "") {
-      return yield* fail(delivery, "The Box needs a prompt, a location and a model to start.");
-    }
+    if (location === null || model === null) return yield* fail(delivery, BOX_IS_NOT_READY);
+    const from = sender(board, delivery);
+    const starting = { ...box, threadId: null };
+    const text = yield* messageFor(starting, delivery, from);
+    const refused = whyNotSent(starting, delivery, text);
+    if (refused !== null) return yield* fail(delivery, refused);
     if (!started && box.startingThreadId === undefined) {
       const claimed = yield* apply([
         {
@@ -139,6 +195,7 @@ const make = Effect.gen(function* () {
           prompt: box.prompt,
           location,
           model,
+          delivery: delivery.id,
         },
       ]);
       if (claimed.applied[0] !== true) return "again" as const;
@@ -156,14 +213,14 @@ const make = Effect.gen(function* () {
         commandId,
         threadId,
         projectId,
-        title: firstLineTitle(text) ?? text,
+        // R41: a title of the filled-in text would show what a stranger sent in every chat list.
+        title: boxTitle(box) || (firstLineTitle(text) ?? text),
         generateTitle: true,
         modelSelection: model,
         runtimeMode: box.runtimeMode ?? defaults.defaultRuntimeMode,
         interactionMode: "default",
         // R5: T3 Code starts the thread ungrouped while its Thread groups setting is off.
-        // R30: a chat a run starts is in that run's group.
-        group: box.run ?? BOARD_THREAD_GROUP,
+        group: chatGroup(board.runs, runOf(box, delivery)),
         workspaceStrategy: { type: "root" },
         initialMessage: {
           messageId,
@@ -198,11 +255,14 @@ const make = Effect.gen(function* () {
     const chat = yield* chats.read(box.threadId);
     if (chat === null) return yield* fail(delivery, "The Box's chat is no longer in T3 Code.");
     const from = sender(board, delivery);
+    const text = yield* messageFor(box, delivery, from);
+    const refused = whyNotSent(box, delivery, text);
+    if (refused !== null) return yield* fail(delivery, refused);
     yield* t3.send({
       projectId: chat.location,
       ...deliveryMessageIds(delivery.id),
       threadId: box.threadId,
-      text: boxDeliveryMessage(box, delivery, from === null ? null : boxTitle(from)),
+      text,
       attachments: [],
       // The design: a Box that is working takes the message when its turn ends.
       mode: "queue",
@@ -276,7 +336,7 @@ const make = Effect.gen(function* () {
     }
     if (step.kind === "check") return yield* decide(step, delivery);
     if (step.kind === "humanApproval") return yield* askOwner(board, step, delivery);
-    // A Start sends along its Lines when it is run; nothing is delivered to it.
+    // A Start or a Trigger sends along its Lines when it is run; nothing is delivered to it.
     yield* apply([{ type: "delivery.done", id: delivery.id }]);
     return "again" as const;
   });
@@ -416,6 +476,6 @@ const make = Effect.gen(function* () {
 
 /**
  * Runs the Board's flows for as long as the server runs. Needs the Board, its chat reader,
- * `BoardT3Code` and settings.
+ * `BoardT3Code`, `BoardTriggerEvents` and settings.
  */
 export const layer = Layer.effectDiscard(make);

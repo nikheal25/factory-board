@@ -1,14 +1,16 @@
 import { type BoardArea, stepArea } from "@t3tools/client-runtime/board/canvas";
-import { flipLineOperations, lineRoute, stepName } from "@t3tools/client-runtime/board/lines";
+import { flipLineOperations, lineRoute } from "@t3tools/client-runtime/board/lines";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { BoardBox, BoardLine, BoardStep } from "@t3tools/contracts/board";
-import { isBoardBox } from "@t3tools/shared/board";
+import { beginsFlow, isBoardTrigger } from "@t3tools/shared/board";
 import { useGT } from "gt-react";
 import { XIcon } from "lucide-react";
 import { memo } from "react";
 
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { useStepLabel } from "./BoardStepHandle";
 import { lineMoveGesture, useBoardStore } from "./boardStore";
 import { readShownBoard, useApplyBoard } from "./useBoard";
 
@@ -36,6 +38,7 @@ export const BoardLineNode = memo(function BoardLineNode(props: {
 }) {
   const { environmentId, line, from, to, back, canEdit } = props;
   const gt = useGT();
+  const label = useStepLabel();
   const apply = useApplyBoard(environmentId);
   const move = useBoardStore((state) => lineMoveGesture(state.gesture, line.from, line.to));
   const selected = useBoardStore((state) => state.selectedLine === line.id);
@@ -45,17 +48,21 @@ export const BoardLineNode = memo(function BoardLineNode(props: {
       ? movedBy(stepArea(step), move.dx, move.dy)
       : stepArea(step);
   const route = lineRoute(offset(from), offset(to), back);
-  // A Start has no words of its own to be named by.
-  const nameOf = (step: BoardBox | BoardStep) =>
-    !isBoardBox(step) && step.kind === "start" ? gt`Start` : stepName(step);
-  const ends = { from: nameOf(from), to: nameOf(to) };
-  const description = back
-    ? gt`Line back from ${{ from: ends.from }} to ${{ to: ends.to }}: the OUTPUT goes into that Box's same chat.`
-    : gt`Line from ${{ from: ends.from }} to ${{ to: ends.to }}: it carries the OUTPUT.`;
+  const ends = { from: label(from), to: label(to) };
+  // R39: a paused Trigger starts nothing by itself, so its Lines say so and are as faint as it is.
+  const paused = isBoardTrigger(from) && from.paused;
+  const description = paused
+    ? gt`Line from ${{ from: ends.from }}, which is paused: it does not start ${{ to: ends.to }} by itself.`
+    : beginsFlow(from)
+      ? gt`Line from ${{ from: ends.from }}: it starts ${{ to: ends.to }}.`
+      : back
+        ? gt`Line back from ${{ from: ends.from }} to ${{ to: ends.to }}: the OUTPUT goes into that Box's same chat.`
+        : gt`Line from ${{ from: ends.from }} to ${{ to: ends.to }}: it carries the OUTPUT.`;
+  const faint = paused && !selected;
 
   return (
     <div className={cn(selected ? "text-primary" : "text-muted-foreground")}>
-      <svg aria-hidden className={SVG_CLASS} height="1" width="1">
+      <svg aria-hidden className={cn(SVG_CLASS, faint && "opacity-50")} height="1" width="1">
         <path
           d={route.path}
           fill="none"
@@ -114,17 +121,22 @@ export const BoardLineNode = memo(function BoardLineNode(props: {
                 : "opacity-0 focus-within:pointer-events-auto",
             )}
           >
-            <Button
-              aria-label={gt`Remove Line. ${{ description }}`}
-              size="icon-xs-pill"
-              variant="destructive-outline"
-              onClick={() => {
-                selectLine(null);
-                void apply([{ type: "line.remove", id: line.id }]);
-              }}
-            >
-              <XIcon />
-            </Button>
+            <SharedTooltipTrigger
+              label={gt`Remove Line`}
+              render={
+                <Button
+                  aria-label={gt`Remove Line. ${{ description }}`}
+                  size="icon-xs-pill"
+                  variant="destructive-outline"
+                  onClick={() => {
+                    selectLine(null);
+                    void apply([{ type: "line.remove", id: line.id }]);
+                  }}
+                >
+                  <XIcon />
+                </Button>
+              }
+            />
           </span>
         ) : null}
       </div>

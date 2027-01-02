@@ -8,6 +8,7 @@ import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {
   createAtomCommandScheduler,
   createEnvironmentRpcCommand,
+  createEnvironmentRpcQueryAtomFamily,
   createEnvironmentRpcSubscriptionAtomFamily,
 } from "../state/runtime.ts";
 import { NO_BOX_CHAT_USAGE, reduceBoxChatUsage } from "./boardBox.logic.ts";
@@ -72,6 +73,16 @@ export function createBoardEnvironmentAtoms<R, E>(
           Stream.scan(() => NO_BOX_CHAT_USAGE, reduceBoxChatUsage),
           Stream.filter((usage) => usage !== NO_BOX_CHAT_USAGE),
         ),
+    }),
+    /**
+     * R37: how a program on the server's machine reaches its Board, for what is offered to copy.
+     * It is asked for when something to copy is shown, and is the same for as long as the
+     * server runs.
+     */
+    commandLine: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:board:command-line",
+      tag: WS_METHODS.boardCommandLine,
+      staleTimeMs: Number.POSITIVE_INFINITY,
     }),
     /** R15: brings existing chats onto the Board, each as a Box. */
     addChats: createEnvironmentRpcCommand(runtime, {

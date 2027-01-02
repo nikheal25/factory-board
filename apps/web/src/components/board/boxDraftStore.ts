@@ -1,4 +1,6 @@
 import { BoxDraftRequest } from "@t3tools/client-runtime/board/box";
+import type { BoardPoint } from "@t3tools/client-runtime/board/canvas";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Schema from "effect/Schema";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -8,8 +10,13 @@ import { createMemoryStorage, resolveStorage } from "../../lib/storage";
 interface BoxDraftStore {
   /** The Boxes being written in the panel, by the id of their draft's thread group. */
   readonly requests: Readonly<Record<string, BoxDraftRequest>>;
+  /** R24: where a new Box was just saved, until its Board has brought it into view. */
+  readonly added: { readonly environmentId: EnvironmentId; readonly at: BoardPoint } | null;
   readonly remember: (groupId: string, request: BoxDraftRequest) => void;
   readonly forget: (groupId: string) => void;
+  readonly setAdded: (environmentId: EnvironmentId, at: BoardPoint) => void;
+  /** The place of the Box just saved to an environment's Board, given once. Null for none. */
+  readonly takeAdded: (environmentId: EnvironmentId) => BoardPoint | null;
 }
 
 const isRequest = Schema.is(BoxDraftRequest);
@@ -21,8 +28,16 @@ const isRequest = Schema.is(BoxDraftRequest);
  */
 export const useBoxDraftStore = create<BoxDraftStore>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       requests: {},
+      added: null,
+      setAdded: (environmentId, at) => set({ added: { environmentId, at } }),
+      takeAdded: (environmentId) => {
+        const { added } = get();
+        if (added?.environmentId !== environmentId) return null;
+        set({ added: null });
+        return added.at;
+      },
       remember: (groupId, request) =>
         set((state) => ({ requests: { ...state.requests, [groupId]: request } })),
       forget: (groupId) =>

@@ -8,7 +8,7 @@ import type {
   BoardStep,
   BoardStepId,
 } from "@t3tools/contracts/board";
-import { boardStep, isBoardBox } from "@t3tools/shared/board";
+import { beginsFlow, boardStep, isBoardBox } from "@t3tools/shared/board";
 
 import { type BoardArea, type BoardPoint, boardSteps } from "./boardCanvas.logic.ts";
 
@@ -32,7 +32,8 @@ export function runCannotAsk(
 /**
  * The Line a drag from one step to another makes, as the design's `connect` does: the first Line
  * from a Check is its yes, the next its no. Null when the Board takes no such Line: the same
- * step, two steps already joined that way, a Start as the end, or a Check that has both Lines.
+ * step, two steps already joined that way, a Start or a Trigger as the end, or a Check that has
+ * both Lines.
  */
 export function lineBetween(
   board: Pick<Board, "boxes" | "steps" | "lines">,
@@ -43,7 +44,7 @@ export function lineBetween(
   const source = boardStep(board, from);
   const target = boardStep(board, to);
   if (source === undefined || target === undefined || from === to) return null;
-  if (!isBoardBox(target) && target.kind === "start") return null;
+  if (beginsFlow(target)) return null;
   const leaving = board.lines.filter((line) => line.from === from);
   if (leaving.some((line) => line.to === to)) return null;
   if (isBoardBox(source) || source.kind !== "check") return { id, from, to };
@@ -209,5 +210,7 @@ export function stepName(step: BoardBox | BoardStep): string {
         .find((line) => line !== "") ?? ""
     );
   }
-  return step.kind === "check" ? step.question : step.kind === "humanApproval" ? step.text : "";
+  if (step.kind === "check") return step.question;
+  if (step.kind === "humanApproval") return step.text;
+  return step.kind === "trigger" ? step.name : "";
 }

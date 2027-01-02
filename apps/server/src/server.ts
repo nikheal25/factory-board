@@ -154,6 +154,8 @@ import * as BoardChatReader from "./board/BoardChatReader.ts";
 import * as BoardFlow from "./board/BoardFlow.ts";
 import * as BoardService from "./board/BoardService.ts";
 import * as BoardT3Code from "./board/BoardT3Code.ts";
+import * as BoardTriggerRuns from "./board/BoardTriggerRuns.ts";
+import * as BoardTriggers from "./board/BoardTriggers.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
@@ -730,6 +732,7 @@ const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   Layer.provide(UsageLimitSources.layerResetFallback),
   Layer.provide(layerTaskFolders),
   Layer.provide(layerScheduledTaskWebhookOrigin),
+  Layer.provide(BoardTriggerRuns.layer),
   Layer.provide(ProviderUsageAnalytics.layer),
   Layer.provide(layerCheckpointStore),
   Layer.provide(layerGitWorkflow),
@@ -815,11 +818,13 @@ const layerServerRestart = Layer.effect(
 
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   // Beside the services that use the orchestration runtime: the Board reads chats from its threads
-  // and its flows start and message them.
-  BoardFlow.layer.pipe(
+  // and its flows start and message them. `BoardTriggerRuns.layer` must stay the same reference the
+  // scheduler is given above: layers memoize by it.
+  Layer.merge(BoardFlow.layer, BoardTriggers.layer).pipe(
     Layer.provide(BoardT3Code.layer),
     Layer.provideMerge(BoardService.layer),
     Layer.provide(BoardChatReader.layer),
+    Layer.provide(BoardTriggerRuns.layer),
   ),
   AgentAwarenessRelay.layer,
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),

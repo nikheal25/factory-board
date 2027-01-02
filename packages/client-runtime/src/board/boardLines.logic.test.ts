@@ -6,8 +6,10 @@ import {
   BoardLineId,
   type BoardStep,
   BoardStepId,
+  BoardSubCanvasId,
+  type BoardTrigger,
 } from "@t3tools/contracts/board";
-import { applyBoardOperations, EMPTY_BOARD } from "@t3tools/shared/board";
+import { applyBoardOperations, EMPTY_BOARD, isBoardBox } from "@t3tools/shared/board";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -47,6 +49,26 @@ const start = (name: string): BoardStep => ({
   x: 0,
   y: 0,
   subCanvasId: null,
+});
+const trigger = (name: string): BoardTrigger => ({
+  kind: "trigger",
+  id: id(name),
+  x: 0,
+  y: 0,
+  subCanvasId: null,
+  name: "New PR",
+  on: { type: "custom" },
+  location: null,
+  paused: false,
+});
+const humanApproval = (name: string): BoardStep => ({
+  kind: "humanApproval",
+  id: id(name),
+  x: 0,
+  y: 0,
+  subCanvasId: null,
+  text: "Ship it?",
+  approved: false,
 });
 const line = (name: string, from: string, to: string, branch?: "yes" | "no"): BoardLine => ({
   id: lineId(name),
@@ -116,6 +138,106 @@ describe("drawing a Line", () => {
     );
 
     expect(applied.applied).toEqual([true]);
+  });
+});
+
+describe("a Trigger's Lines", () => {
+  const steps = {
+    Box: box,
+    Check: check,
+    "Human approval": humanApproval,
+    Start: start,
+    Trigger: trigger,
+  } as const;
+  type Kind = keyof typeof steps;
+  const kinds = Object.keys(steps) as ReadonlyArray<Kind>;
+  const withSteps = (...placed: ReadonlyArray<BoardBox | BoardStep>) =>
+    board(
+      placed.filter(isBoardBox),
+      placed.filter((step): step is BoardStep => !isBoardBox(step)),
+      [],
+    );
+  const pairs = kinds.flatMap((from) => kinds.map((to) => [from, to] as const));
+
+  it.each(pairs)(
+    "R10, R39: the Board takes the Line drawn from a %s to a %s, or none is drawn",
+    (from, to) => {
+      const placed = withSteps(steps[from]("from"), steps[to]("to"));
+
+      const made = lineBetween(placed, id("from"), id("to"), lineId("l1"));
+      const asked = applyBoardOperations(placed, [
+        { type: "line.add", line: made ?? line("l1", "from", "to") },
+      ]);
+
+      expect(made !== null).toBe(to !== "Start" && to !== "Trigger");
+      expect(asked.board.lines).toEqual(made === null ? [] : [made]);
+    },
+  );
+
+  it.each([
+    ["of a Sub-canvas", "review"],
+    ["of another Sub-canvas", "changelog"],
+    ["of no Sub-canvas", "notify"],
+  ])("R38: a Trigger that leads to two steps also leads to one %s", (_where, to) => {
+    const inside = (name: string, subCanvas: string) => ({
+      ...box(name),
+      subCanvasId: BoardSubCanvasId.make(subCanvas),
+    });
+    const placed = [inside("review", "ci"), inside("changelog", "docs"), box("notify")];
+    const joined = {
+      ...withSteps(trigger("new-pr"), ...placed),
+      lines: placed
+        .filter((step) => step.id !== to)
+        .map((step) => line(`to-${step.id}`, "new-pr", step.id)),
+    };
+
+    expect(joined.lines).toHaveLength(2);
+    expect(lineBetween(joined, id("new-pr"), id(to), lineId("l3"))).toEqual(
+      line("l3", "new-pr", to),
+    );
+  });
+
+  it("R38: a step one Trigger leads to still takes the Line of another", () => {
+    const joined = {
+      ...withSteps(trigger("new-pr"), trigger("nightly"), box("review")),
+      lines: [line("l1", "new-pr", "review")],
+    };
+
+    expect(lineBetween(joined, id("nightly"), id("review"), lineId("l2"))).toEqual(
+      line("l2", "nightly", "review"),
+    );
+  });
+
+  it.each([false, true])(
+    "R36: a Trigger whose pause is %s is joined once to each step, and never to one that is gone",
+    (paused) => {
+      const joined = {
+        ...withSteps({ ...trigger("nightly"), paused }, box("review"), box("post")),
+        lines: [line("l1", "nightly", "review")],
+      };
+      const drawnTo = (to: string) => lineBetween(joined, id("nightly"), id(to), lineId("l2"));
+
+      expect(drawnTo("post")).toEqual(line("l2", "nightly", "post"));
+      expect(drawnTo("review")).toBeNull();
+      expect(drawnTo("gone")).toBeNull();
+      expect(drawnTo("nightly")).toBeNull();
+      expect(lineBetween(joined, id("gone"), id("review"), lineId("l2"))).toBeNull();
+    },
+  );
+
+  it("R10: in a loop a Trigger starts, the Line back is the loop's and not the Trigger's", () => {
+    const loop = board(
+      // The Trigger leads into the lower Box, so the loop is walked from there and not from the top.
+      [box("fix", 0, 0), box("review", 0, 400)],
+      [trigger("new-pr")],
+      [
+        line("fixed", "fix", "review"),
+        line("again", "review", "fix"),
+        line("starts", "new-pr", "review"),
+      ],
+    );
+
+    expect([...linesBack(loop)]).toEqual(["fixed"]);
   });
 });
 
@@ -212,5 +334,6 @@ describe("what a step shows", () => {
     expect(stepName(box("build"))).toBe("build prompt");
     expect(stepName(check("check"))).toBe("Vuln present?");
     expect(stepName(start("start"))).toBe("");
+    expect(stepName(trigger("new-pr"))).toBe("New PR");
   });
 });

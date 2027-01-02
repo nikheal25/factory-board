@@ -16,7 +16,7 @@ Every ticket is built to these, from the branch to the code comments.
 
 ### A. Requirements discipline
 
-1. `docs/factory-board/owner-words.md` is the authority. Build only what it says. `spec.md` numbers those words as R1 to R25; cite those ids.
+1. `docs/factory-board/owner-words.md` is the authority. Build only what it says. `spec.md` numbers those words as R1 to R49; cite those ids.
 2. Never add a requirement, an assumption or a rule. The owner's examples of what is forbidden: a max value, max iterations. The same goes for limits, caps, counters, timeouts as product behaviour, confirmation steps and settings nobody asked for.
 3. When the owner's words and T3 Code's native behaviour together do not determine what to build, stop. Set the ticket to `Status: blocked-on-owner`, write one question in plain words with one concrete example, and end the session. Do not guess and do not add an option to avoid deciding.
 4. `poc.html` is the design the owner provided. Where a ticket is silent on how the Board looks or is operated, follow the design (R24) and decide nothing yourself. A ticket outranks the design: what a ticket forbids stays out even when the design shows it. T3 Code's native features do the work underneath (R1).

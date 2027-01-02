@@ -3,13 +3,32 @@ import * as NodeCrypto from "node:crypto";
 
 import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
+  Board,
   BoardBox,
   BoardCheckAnswer,
   BoardDelivery,
   BoardDeliveryId,
+  BoardOperation,
 } from "@t3tools/contracts/board";
-import { BOARD_HUMAN_APPROVAL } from "@t3tools/shared/board";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
+import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
+import {
+  applyBoardOperation,
+  BOARD_HUMAN_APPROVAL,
+  BOARD_THREAD_GROUP,
+  BOARD_TRIGGER_RUN_ID_LENGTH,
+  BOARD_TRIGGER_VARIABLE,
+} from "@t3tools/shared/board";
 import * as DateTime from "effect/DateTime";
+import type * as Schema from "effect/Schema";
+
+import {
+  redactHeaders,
+  redactQuery,
+  type RenderedWebhookPrompt,
+  renderWebhookPrompt,
+  type WebhookRequest,
+} from "../scheduledTasks/webhookTemplate.ts";
 
 // The words and ids the Board uses when work flows along a Line (R9 to R12). Kept apart from the
 // service that asks T3 Code, so each rule is tested by itself.
@@ -72,20 +91,172 @@ function outputMessage(delivery: Pick<BoardDelivery, "text">, fromTitle: string 
 }
 
 /**
- * R10: the message a delivery puts in a Box's chat. A Box that has not run starts with its prompt
- * and the OUTPUT as input. A Box that has run gets the OUTPUT as a message in its same chat. A
- * delivery with no OUTPUT is a run (R20): the Box's own prompt, to start it or to run it again.
+ * R41: the event a Trigger emits. It has the shape of T3 Code's webhook request
+ * (../scheduledTasks/webhookTemplate.ts), so a Box names its values as T3 Code's own prompts do.
  */
-export function boxDeliveryMessage(
+export type BoardTriggerEvent = WebhookRequest;
+
+const JSON_EVENT: BoardTriggerEvent = {
+  method: "POST",
+  path: "",
+  query: "",
+  headers: { "content-type": "application/json" },
+  bodyText: "",
+};
+
+/** R41: the event of a Trigger that a program started with `trigger.fire` and this `body`. */
+export function triggerEventOfBody(body: Schema.Json): BoardTriggerEvent {
+  return { ...JSON_EVENT, bodyText: JSON.stringify(body) };
+}
+
+/**
+ * R41: the event of a Trigger that a webhook request started. An event is kept on disk, so the
+ * credentials in its headers and its query are redacted, as in T3 Code's own delivery log. The
+ * body is kept as it was sent, also when there is a credential in it.
+ */
+export function triggerEventOfRequest(request: WebhookRequest): BoardTriggerEvent {
+  return {
+    method: request.method,
+    path: request.path,
+    query: redactQuery(request.query),
+    headers: redactHeaders(request.headers),
+    bodyText: request.bodyText,
+  };
+}
+
+/**
+ * The id of the run that one firing of T3 Code's scheduler starts. It is a digest of T3 Code's
+ * key for the firing, short enough to be read whole in the id of the run's thread group: two
+ * firings never share a group, and a firing that comes again with its key is the same run.
+ */
+export function triggerRunId(fireKey: string): string {
+  return NodeCrypto.createHash("sha256")
+    .update(fireKey)
+    .digest("hex")
+    .slice(0, BOARD_TRIGGER_RUN_ID_LENGTH);
+}
+
+/** An operation, and the event it emits when it starts a Trigger (R41). */
+export interface BoardEmittingOperation {
+  readonly operation: BoardOperation;
+  readonly event: BoardTriggerEvent | null;
+}
+
+/**
+ * R41: the events that operations emit when they are applied to `board` in order, each with the
+ * thread group ids of the runs it started that can still start a Box once all are applied. A run
+ * that was not started again, or that a later operation let go of, keeps no event.
+ */
+export function eventsOfRuns(
+  board: Board,
+  operations: ReadonlyArray<BoardEmittingOperation>,
+): ReadonlyArray<{ readonly groups: ReadonlyArray<string>; readonly event: BoardTriggerEvent }> {
+  if (operations.every(({ event }) => event === null)) return [];
+  const emitted: Array<{ groups: ReadonlyArray<string>; event: BoardTriggerEvent }> = [];
+  let current = board;
+  for (const { operation, event } of operations) {
+    const next = applyBoardOperation(current, operation);
+    if (event !== null) {
+      const before = new Set(current.deliveries.map((delivery) => delivery.id));
+      const started = next.deliveries.flatMap((delivery) =>
+        before.has(delivery.id) ? [] : (delivery.run?.id ?? []),
+      );
+      emitted.push({ groups: [...new Set(started)], event });
+    }
+    current = next;
+  }
+  const live = liveRunGroups(current);
+  return emitted
+    .map(({ groups, event }) => ({ groups: groups.filter((group) => live.has(group)), event }))
+    .filter(({ groups }) => groups.length > 0);
+}
+
+/**
+ * R41: the thread group ids of the runs whose events are needed. A Box counts, also once it has its
+ * chat, until the next run reaches it or it is removed: every Box its run reaches has the event's
+ * values, also one joined later. A delivery counts while it is on the Board.
+ */
+export function liveRunGroups(board: Board): ReadonlySet<string> {
+  return new Set([...board.boxes, ...board.deliveries].flatMap(({ run }) => run?.id ?? []));
+}
+
+const OUTPUT_VARIABLE = /\$\{output\}/g;
+
+/**
+ * R41: what fills in the `${trigger.…}` of a Box: the event of its run, if a Trigger started it.
+ * `frameId` marks each value as untrusted. It must be one nobody can guess, so that a value cannot
+ * end its own frame.
+ */
+export interface BoardTriggerValues {
+  readonly event: BoardTriggerEvent | null;
+  readonly frameId: string;
+}
+
+// R41: a value the event does not have leaves nothing, and so does a run no Trigger started.
+function withTriggerValues(prompt: string, trigger: BoardTriggerValues): RenderedWebhookPrompt {
+  if (trigger.event !== null) {
+    return renderWebhookPrompt(
+      prompt,
+      trigger.event,
+      trigger.frameId,
+      false,
+      BOARD_TRIGGER_VARIABLE,
+    );
+  }
+  const named = Array.from(prompt.matchAll(BOARD_TRIGGER_VARIABLE), ([, name = ""]) => name.trim());
+  return { prompt: prompt.replace(BOARD_TRIGGER_VARIABLE, ""), missing: [...new Set(named)] };
+}
+
+/** What a delivery puts in a Box's chat. `missing` names the `${trigger.…}` its run has no value for. */
+export interface BoardDeliveryMessage {
+  readonly text: string;
+  readonly missing: ReadonlyArray<string>;
+}
+
+/** R10: whether a delivery puts the Box's prompt in its chat. A Box with a chat gets an OUTPUT alone. */
+export function deliveryUsesPrompt(
+  box: Pick<BoardBox, "threadId">,
+  delivery: Pick<BoardDelivery, "text">,
+): boolean {
+  return box.threadId === null || delivery.text === "";
+}
+
+/**
+ * R10: the message a delivery puts in a Box's chat: the OUTPUT alone, or the Box's prompt and the
+ * OUTPUT as input (`deliveryUsesPrompt`). A delivery with no OUTPUT is a run (R20).
+ * R42: a prompt that names `${output}` has the OUTPUT there, and it is not added a second time.
+ */
+export function deliveryMessage(
   box: Pick<BoardBox, "prompt" | "threadId">,
   delivery: Pick<BoardDelivery, "text">,
   fromTitle: string | null,
-): string {
-  const { prompt } = box;
-  if (delivery.text === "") return prompt;
-  const output = outputMessage(delivery, fromTitle);
-  if (box.threadId !== null) return output;
-  return prompt.trim() === "" ? output : `${prompt}\n\n${output}`;
+  trigger: BoardTriggerValues,
+): BoardDeliveryMessage {
+  const output = delivery.text === "" ? "" : outputMessage(delivery, fromTitle);
+  if (!deliveryUsesPrompt(box, delivery)) return { text: output, missing: [] };
+  // The OUTPUT goes in last, at a mark nobody can guess, so no `${…}` in it or in the event is read.
+  const slot = `<board-output-${trigger.frameId}>`;
+  const filled = withTriggerValues(box.prompt.replace(OUTPUT_VARIABLE, slot), trigger);
+  const { missing } = filled;
+  // A function, so a `$` in the OUTPUT is not read as a replacement pattern.
+  const prompt = filled.prompt.replaceAll(slot, () => delivery.text);
+  if (output === "" || filled.prompt.includes(slot)) return { text: prompt, missing };
+  return { text: prompt.trim() === "" ? output : `${prompt}\n\n${output}`, missing };
+}
+
+/** Whether T3 Code refuses a message for its length (../scheduledTasks/ScheduledTaskService.ts). */
+export function isTooLongToSend(text: string): boolean {
+  return text.trim().length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS;
+}
+
+/**
+ * R30: the thread group a chat starts in: its run's, while a Sub-canvas has that run in its
+ * history (`runs`), or else the Board's own: "A Box in no sub-canvas stays in the "Board" group."
+ */
+export function chatGroup(runs: Board["runs"], run: ThreadGroup | undefined): ThreadGroup {
+  return run !== undefined && runs.some((entry) => entry.group.id === run.id)
+    ? run
+    : BOARD_THREAD_GROUP;
 }
 
 /** R11: what a Check's one LLM call is asked: its question and the OUTPUT that reached it. */

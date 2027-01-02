@@ -7,9 +7,13 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import { BoardToolkit } from "./tools.ts";
 
 const toFailure = (error: BoardStorageError) =>
-  new OrchestratorMcpFailure({ code: "invalid_request", message: error.message });
+  new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message });
 
-/** Answers the Board tools from the same service the web client's requests go to. */
+/**
+ * Answers the Board tools from the same service the web client's requests go to. Changing the
+ * Board needs the broadest access, as `t3_workflow` does (../workflow/handlers.ts): a Box and a
+ * Trigger's `gateScript` run for the owner in modes the operations pick.
+ */
 export const layer = McpToolAccess.toLayer(BoardToolkit, {
   t3_board_read: McpToolAccess.reads(() =>
     BoardService.BoardService.pipe(
@@ -18,12 +22,12 @@ export const layer = McpToolAccess.toLayer(BoardToolkit, {
       Effect.mapError(toFailure),
     ),
   ),
-  t3_board_apply: McpToolAccess.writes(
+  t3_board_apply: McpToolAccess.writesOwnerWork(
+    "change this environment's Board",
     ({ operations }) =>
       BoardService.BoardService.pipe(
         Effect.flatMap((boards) => boards.apply(operations)),
         Effect.mapError(toFailure),
       ),
-    { linkedCallers: { refused: "change this environment's Board" } },
   ),
 });

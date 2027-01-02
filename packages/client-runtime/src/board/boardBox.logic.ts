@@ -16,14 +16,14 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 
 import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
-import { BOARD_THREAD_GROUP } from "@t3tools/shared/board";
+import { BOARD_THREAD_GROUP, EMPTY_BOARD } from "@t3tools/shared/board";
 import * as Schema from "effect/Schema";
 
 import {
   BOARD_BOX_SIZE,
   boardSteps,
   freePlaceInSubCanvas,
-  freePosition,
+  freePlaceOutside,
   growSubCanvasOperations,
   stepArea,
 } from "./boardCanvas.logic.ts";
@@ -158,10 +158,10 @@ const sameModel = (a: BoxContents["model"], b: BoxContents["model"]) =>
   JSON.stringify(a) === JSON.stringify(b);
 
 /**
- * R4: the operations that save a Box written in the panel. A new Box goes where one added now
- * goes: the first free place of its Sub-canvas, or the place asked for. An edited Box is sent
- * only what the owner changed since he opened it, so another client's change is kept; one the
- * Board no longer shows is sent whole, so the Board refuses it. `board` is the shown Board.
+ * R4: the operations that save a Box written in the panel. `board` is the shown Board. A new Box
+ * goes to a free place of its Sub-canvas, or the one nearest the place asked for. An edited Box is
+ * sent only what the owner changed since he opened it, so another client's change is kept; one the
+ * Board no longer shows is sent whole, so the Board refuses it.
  */
 export function boxDraftOperations(
   request: BoxDraftRequest,
@@ -169,16 +169,22 @@ export function boxDraftOperations(
   board: Pick<Board, "subCanvases" | "boxes" | "steps"> | null,
 ): ReadonlyArray<BoardEditOperation> {
   if (request.mode === "add") {
-    const steps = board === null ? [] : boardSteps(board);
-    const subCanvas = board?.subCanvases.find((candidate) => candidate.id === request.subCanvasId);
+    const shownBoard = board ?? EMPTY_BOARD;
+    const subCanvas = shownBoard.subCanvases.find(
+      (candidate) => candidate.id === request.subCanvasId,
+    );
+    const asked = {
+      x: request.x + BOARD_BOX_SIZE.width / 2,
+      y: request.y + BOARD_BOX_SIZE.height / 2,
+    };
     const place =
       subCanvas === undefined
-        ? { ...freePosition({ x: request.x, y: request.y }, steps), height: null }
-        : freePlaceInSubCanvas(subCanvas, BOARD_BOX_SIZE, steps.map(stepArea));
+        ? { ...freePlaceOutside(asked, BOARD_BOX_SIZE, shownBoard), height: null }
+        : freePlaceInSubCanvas(subCanvas, BOARD_BOX_SIZE, boardSteps(shownBoard).map(stepArea));
     return [
-      ...(board === null || subCanvas === undefined || place.height === null
+      ...(subCanvas === undefined || place.height === null
         ? []
-        : growSubCanvasOperations(board, subCanvas.id, place.height)),
+        : growSubCanvasOperations(shownBoard, subCanvas.id, place.height)),
       {
         type: "box.add",
         box: {

@@ -380,7 +380,7 @@ function WebhookFiltersField({
   );
 }
 
-function Field({
+export function Field({
   label,
   hint,
   htmlFor,
@@ -1375,7 +1375,7 @@ function DeliveryBlock({ title, children }: { title: string; children: ReactNode
   );
 }
 
-function WebhookEndpointField({
+export function WebhookEndpointField({
   environmentId,
   task,
 }: {
@@ -1481,17 +1481,43 @@ function WebhookDeliveryMode({ environmentId }: { readonly environmentId: Enviro
   );
 }
 
-function ScheduledTaskEditorDialog({
+/**
+ * Factory Board (R40, R46): makes the task form set up a Trigger of one type. The Board keeps what
+ * the form holds, so the form saves no task.
+ */
+export interface ScheduledTaskTriggerForm {
+  readonly title: ReactNode;
+  readonly description: string;
+  readonly saveLabel: string;
+  readonly enabledNote: string;
+  /** "" when the Trigger has none: the form picks no project for it. */
+  readonly projectId: ProjectId | "";
+  readonly triggerId: ReactNode;
+  readonly address?: ReactNode;
+  readonly filtersWarning?: (filters: DraftState["filters"]) => ReactNode;
+  readonly deniedNote?: (denial: string) => string;
+  readonly gateScriptNote?: string;
+  readonly nameForMode?: (name: string, mode: ScheduleMode) => string;
+  /** The form stays open when it resolves to false. */
+  readonly onSubmit: (opened: DraftState, draft: DraftState) => Promise<boolean>;
+}
+
+/** Factory Board (R40): stands in for a part of the task form that a Trigger has no use for. */
+const NotForTrigger = () => null;
+
+export function ScheduledTaskEditorDialog({
   finalFocus,
   initialEnvironmentId,
   task,
   template,
+  trigger,
   onClose,
 }: {
   readonly finalFocus: (() => boolean) | undefined;
   readonly initialEnvironmentId: EnvironmentId;
   readonly task: ScheduledTask | null;
   readonly template?: Partial<DraftState> | undefined;
+  readonly trigger?: ScheduledTaskTriggerForm | undefined;
   readonly onClose: () => void;
 }) {
   const [saving, setSaving] = useState(false);
@@ -1510,6 +1536,7 @@ function ScheduledTaskEditorDialog({
           initialEnvironmentId={initialEnvironmentId}
           task={task}
           template={template}
+          trigger={trigger}
           saving={saving}
           onSavingChange={setSaving}
           onClose={onClose}
@@ -1690,6 +1717,7 @@ function ScheduledTaskEditorForm({
   initialEnvironmentId,
   task,
   template,
+  trigger,
   saving,
   onSavingChange: setSaving,
   onClose,
@@ -1697,6 +1725,7 @@ function ScheduledTaskEditorForm({
   readonly initialEnvironmentId: EnvironmentId;
   readonly task: ScheduledTask | null;
   readonly template?: Partial<DraftState> | undefined;
+  readonly trigger?: ScheduledTaskTriggerForm | undefined;
   readonly saving: boolean;
   readonly onSavingChange: (saving: boolean) => void;
   readonly onClose: () => void;
@@ -1704,6 +1733,11 @@ function ScheduledTaskEditorForm({
   const messages = useMessages();
   const locale = useLocale();
   const gt = useGT();
+  const forTrigger = trigger !== undefined;
+  const TaskField = forTrigger ? NotForTrigger : Field;
+  const TaskDestination = forTrigger ? NotForTrigger : ScheduledTaskDestination;
+  const TaskToggle = forTrigger ? NotForTrigger : Toggle;
+  const TaskRow = forTrigger ? NotForTrigger : "div";
   const { scope, connectedEnvironments } = useSettingsScope();
   const [environmentId, setEnvironmentId] = useState(initialEnvironmentId);
   const environment = useEnvironment(environmentId);
@@ -1743,11 +1777,12 @@ function ScheduledTaskEditorForm({
       : {
           ...EMPTY_DRAFT,
           ...template,
-          projectId: defaultScheduledTaskProjectId(scopedProjects, scope),
+          projectId: trigger?.projectId ?? defaultScheduledTaskProjectId(scopedProjects, scope),
         };
     return { task, base: opened, draft: opened };
   });
   const { base, draft } = session;
+  const ModeRow = forTrigger && draft.scheduleMode === "webhook" ? NotForTrigger : "div";
   const setDraft = (update: (current: DraftState) => DraftState) =>
     setSession((current) => ({ ...current, draft: update(current.draft) }));
   // Only a loaded list counts: while disconnected `liveTask` is the task as it was when opened.
@@ -1773,7 +1808,7 @@ function ScheduledTaskEditorForm({
   const liveTask = tasksQuery.data
     ? (tasksQuery.data.tasks.find((entry) => entry.id === draft.editingId) ?? null)
     : task;
-  const selectedProjectId = draft.projectId || projects[0]?.id || "";
+  const selectedProjectId = draft.projectId || (forTrigger ? "" : projects[0]?.id) || "";
   const selectedProject = projects.find((project) => project.id === selectedProjectId);
   const automaticBaseRef =
     draft.workspaceMode === "worktree" && !trimAsciiWhitespace(draft.baseRef);
@@ -1837,6 +1872,16 @@ function ScheduledTaskEditorForm({
   };
 
   const submit = async () => {
+    if (trigger !== undefined) {
+      if (submissionPending.current || saving || !connected) return;
+      submissionPending.current = true;
+      setSaving(true);
+      const kept = await trigger.onSubmit(base, draft);
+      setSaving(false);
+      submissionPending.current = kept;
+      if (kept) onClose();
+      return;
+    }
     if (
       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
       submissionPending.current ||
@@ -1956,12 +2001,16 @@ function ScheduledTaskEditorForm({
   return (
     <>
       <DialogHeader>
-        <DialogTitle>{draft.editingId ? gt`Edit task` : gt`New task`}</DialogTitle>
+        <DialogTitle>
+          {trigger?.title ?? (draft.editingId ? gt`Edit task` : gt`New task`)}
+        </DialogTitle>
         <DialogDescription>
-          <T>
-            Run a prompt automatically on an interval, at a fixed time, once at a set date, or when
-            a webhook is called.
-          </T>
+          {trigger?.description ?? (
+            <T>
+              Run a prompt automatically on an interval, at a fixed time, once at a set date, or
+              when a webhook is called.
+            </T>
+          )}
         </DialogDescription>
       </DialogHeader>
 
@@ -1973,7 +2022,7 @@ function ScheduledTaskEditorForm({
               <T>Reconnect this environment before saving.</T>
             </p>
           ) : null}
-          <Field label={gt`Runs on`} htmlFor="scheduled-task-environment">
+          <TaskField label={gt`Runs on`} htmlFor="scheduled-task-environment">
             <Select
               value={environmentId}
               disabled={task !== null || saving}
@@ -2037,7 +2086,7 @@ function ScheduledTaskEditorForm({
                 })}
               </SelectPopup>
             </Select>
-          </Field>
+          </TaskField>
           {tasksQuery.error ? (
             <p className="text-sm text-destructive" role="status">
               {tasksQuery.error}
@@ -2052,15 +2101,16 @@ function ScheduledTaskEditorForm({
             <Input
               id="scheduled-task-title"
               dir={textDirection(draft.title)}
-              placeholder={gt`e.g. Check for Sentry issues`}
+              placeholder={forTrigger ? undefined : gt`e.g. Check for Sentry issues`}
               value={draft.title}
               onChange={(event) =>
                 setDraft((current) => ({ ...current, title: event.target.value }))
               }
             />
+            {trigger?.triggerId}
           </Field>
 
-          <ScheduledTaskDestination
+          <TaskDestination
             environmentId={environmentId}
             projectId={selectedProjectId}
             threadId={draft.threadId ? (draft.threadId as ThreadId) : null}
@@ -2114,7 +2164,7 @@ function ScheduledTaskEditorForm({
             </Field>
           ) : null}
 
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className={forTrigger ? "grid gap-3" : "grid gap-3 sm:grid-cols-2"}>
             <Field label={gt`Project`} htmlFor="scheduled-task-project">
               <Select
                 value={selectedProjectId}
@@ -2155,7 +2205,7 @@ function ScheduledTaskEditorForm({
               </Select>
             </Field>
 
-            <Field label={gt`Workspace`} htmlFor="scheduled-task-workspace">
+            <TaskField label={gt`Workspace`} htmlFor="scheduled-task-workspace">
               <Select
                 value={draft.workspaceMode}
                 onValueChange={(value) =>
@@ -2177,7 +2227,7 @@ function ScheduledTaskEditorForm({
                   </SelectItem>
                 </SelectPopup>
               </Select>
-            </Field>
+            </TaskField>
           </div>
 
           {draft.workspaceMode === "worktree" ? (
@@ -2217,7 +2267,7 @@ function ScheduledTaskEditorForm({
             </Field>
           ) : null}
 
-          <Field label={gt`Prompt`} htmlFor="scheduled-task-prompt">
+          <TaskField label={gt`Prompt`} htmlFor="scheduled-task-prompt">
             <Textarea
               id="scheduled-task-prompt"
               className="max-h-64 overflow-y-auto"
@@ -2228,9 +2278,9 @@ function ScheduledTaskEditorForm({
                 setDraft((current) => ({ ...current, prompt: event.target.value }))
               }
             />
-          </Field>
+          </TaskField>
 
-          <Field label={gt`Model`}>
+          <TaskField label={gt`Model`}>
             <div className="flex flex-wrap items-center gap-1.5">
               <ProviderModelPicker
                 environmentId={environmentId}
@@ -2272,7 +2322,7 @@ function ScheduledTaskEditorForm({
                 />
               ) : null}
             </div>
-          </Field>
+          </TaskField>
 
           <div className="space-y-3">
             {session.task?.schedule.type === "interval" &&
@@ -2285,7 +2335,7 @@ function ScheduledTaskEditorForm({
               </p>
             ) : null}
             {/* Wraps the toggle below the label when both don't fit, as on phones. */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <ModeRow className="flex flex-wrap items-center justify-between gap-2">
               <Label>
                 <T>Schedule</T>
               </Label>
@@ -2305,6 +2355,7 @@ function ScheduledTaskEditorForm({
                         mode === "once" && !current.runAt ? nextLocalHour(Date.now()) : null;
                       return {
                         ...current,
+                        title: trigger?.nameForMode?.(current.title, mode) ?? current.title,
                         scheduleMode: mode,
                         ...(suggested === null ? {} : scheduledRunAtDraft(suggested.toISOString())),
                         prompt:
@@ -2326,20 +2377,21 @@ function ScheduledTaskEditorForm({
                 <Toggle value="interval">
                   <T>Every interval</T>
                 </Toggle>
-                <Toggle
+                <TaskToggle
                   value="webhook"
                   disabled={webhookDenial !== undefined && draft.scheduleMode !== "webhook"}
                 >
                   <T>On webhook</T>
-                </Toggle>
+                </TaskToggle>
               </ToggleGroup>
-            </div>
+            </ModeRow>
 
-            {webhookDenial !== undefined ? (
+            {webhookDenial !== undefined && (!forTrigger || draft.scheduleMode === "webhook") ? (
               <ManagedNotice>
-                {draft.scheduleMode === "webhook"
-                  ? gt`${{ webhookDenial }} Switch this task to a time or an interval, or turn it off, to save it.`
-                  : webhookDenial}
+                {trigger?.deniedNote?.(webhookDenial) ??
+                  (draft.scheduleMode === "webhook"
+                    ? gt`${{ webhookDenial }} Switch this task to a time or an interval, or turn it off, to save it.`
+                    : webhookDenial)}
               </ManagedNotice>
             ) : null}
             {/* A disabled task still saves, so keep its fields reachable for fixing. */}
@@ -2347,10 +2399,14 @@ function ScheduledTaskEditorForm({
             webhookDenial !== undefined &&
             draft.enabled ? null : draft.scheduleMode === "webhook" ? (
               <div className="space-y-4">
-                <WebhookEndpointField environmentId={environmentId} task={liveTask} />
-                <p className="text-xs text-muted-foreground">
-                  {gt`Each request runs the prompt. Use ${{ bodyPath: "{{body.path}}" }}, ${{ headerName: "{{headers.name}}" }}, ${{ queryName: "{{query.name}}" }}, ${{ body: "{{body}}" }} or ${{ request: "{{request}}" }} in the prompt; only what it names reaches the agent.`}
-                </p>
+                {trigger?.address ?? (
+                  <>
+                    <WebhookEndpointField environmentId={environmentId} task={liveTask} />
+                    <p className="text-xs text-muted-foreground">
+                      {gt`Each request runs the prompt. Use ${{ bodyPath: "{{body.path}}" }}, ${{ headerName: "{{headers.name}}" }}, ${{ queryName: "{{query.name}}" }}, ${{ body: "{{body}}" }} or ${{ request: "{{request}}" }} in the prompt; only what it names reaches the agent.`}
+                    </p>
+                  </>
+                )}
                 <Field
                   label={gt`Skip requests older than`}
                   hint={gt`minutes, optional`}
@@ -2372,6 +2428,7 @@ function ScheduledTaskEditorForm({
                     }
                   />
                 </Field>
+                {trigger?.filtersWarning?.(draft.filters)}
                 <WebhookFiltersField
                   filters={draft.filters}
                   onChange={(filters) => setDraft((current) => ({ ...current, filters }))}
@@ -2434,7 +2491,7 @@ function ScheduledTaskEditorForm({
                     closes. Empty keys run normally.
                   </T>
                 </p>
-                <div className="flex items-center justify-between gap-4">
+                <TaskRow className="flex items-center justify-between gap-4">
                   <div className="min-w-0 space-y-1">
                     <Label htmlFor="scheduled-task-signature">
                       <T>Require signature</T>
@@ -2450,8 +2507,8 @@ function ScheduledTaskEditorForm({
                       setDraft((current) => ({ ...current, signatureEnabled }))
                     }
                   />
-                </div>
-                {draft.signatureEnabled ? (
+                </TaskRow>
+                {!forTrigger && draft.signatureEnabled ? (
                   <div className="grid gap-3 sm:grid-cols-2">
                     <Field label={gt`Header`} htmlFor="scheduled-task-signature-header">
                       <Input
@@ -2636,7 +2693,9 @@ function ScheduledTaskEditorForm({
                 />
               </Field>
               <p className="text-xs text-muted-foreground">
-                <T>Runs before each scheduled run. The agent starts only if it exits 0.</T>
+                {trigger?.gateScriptNote ?? (
+                  <T>Runs before each scheduled run. The agent starts only if it exits 0.</T>
+                )}
               </p>
             </div>
           ) : null}
@@ -2647,7 +2706,7 @@ function ScheduledTaskEditorForm({
                 <T>Enabled</T>
               </Label>
               <p id="scheduled-task-enabled-description" className="text-sm text-muted-foreground">
-                <T>Disabled tasks stay saved but do not run.</T>
+                {trigger?.enabledNote ?? <T>Disabled tasks stay saved but do not run.</T>}
               </p>
             </div>
             <Switch
@@ -2671,13 +2730,13 @@ function ScheduledTaskEditorForm({
             saving ||
             editingTaskMissing ||
             !connected ||
-            !tasksQuery.data ||
+            (!forTrigger && !tasksQuery.data) ||
             automaticBaseRefLoading ||
             (draft.enabled && draft.scheduleMode === "webhook" && webhookDenial !== undefined)
           }
           onClick={() => void submit()}
         >
-          {draft.editingId ? gt`Save task` : gt`Create task`}
+          {trigger?.saveLabel ?? (draft.editingId ? gt`Save task` : gt`Create task`)}
         </Button>
       </DialogFooter>
     </>

@@ -1,5 +1,6 @@
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
+  type Board,
   type BoardBox,
   BoardBoxId,
   type BoardStep,
@@ -7,20 +8,24 @@ import {
   type BoardSubCanvas,
   BoardSubCanvasId,
 } from "@t3tools/contracts/board";
+import { applyBoardOperation, EMPTY_BOARD, isBoardBox } from "@t3tools/shared/board";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   arrowKeyStep,
   BOARD_BOX_SIZE,
+  type BoardArea,
   boxPositionCentredOn,
   cascadedPositions,
   fitViewport,
   freeArea,
   freePlaceInSubCanvas,
+  freePlaceOutside,
   growSubCanvasOperations,
-  freePosition,
   panToShow,
   INITIAL_BOARD_VIEWPORT,
+  lineIsForSubCanvas,
+  newStepPlace,
   moveStepOperations,
   moveSubCanvasOperations,
   subCanvasCovers,
@@ -30,11 +35,13 @@ import {
   stepArea,
   stepAt,
   stepSize,
+  stepSizeOfKind,
   subCanvasAt,
   subCanvasLocations,
   subCanvasMinSize,
   subCanvasSelectedProject,
   subCanvasUnder,
+  viewportShowingNewStep,
   wheelViewport,
   zoomViewport,
 } from "./boardCanvas.logic.ts";
@@ -58,6 +65,20 @@ const check = (id: string, x: number, y: number): BoardStep => ({
   question: "Ok?",
   model: null,
 });
+
+const trigger = (id: string, x: number, y: number): BoardStep => ({
+  kind: "trigger",
+  id: BoardStepId.make(id),
+  x,
+  y,
+  subCanvasId: null,
+  name: id,
+  on: { type: "custom" },
+  location: null,
+  paused: false,
+});
+
+const isOtherStep = (step: BoardBox | BoardStep): step is BoardStep => !isBoardBox(step);
 
 const box = (id: string, x: number, y: number): BoardBox => ({
   id: BoardBoxId.make(id),
@@ -143,6 +164,62 @@ describe("the Board's viewport", () => {
     expect(arrowKeyStep("ArrowLeft")).toEqual({ x: -16, y: 0 });
     expect(arrowKeyStep("ArrowDown")).toEqual({ x: 0, y: 16 });
     expect(arrowKeyStep("Enter")).toBeNull();
+  });
+});
+
+describe("the view after a step is added", () => {
+  const page = { width: 1000, height: 800 };
+  const belowTools = { x: 0, y: 50, width: 1000, height: 750 };
+  const size = stepSizeOfKind("trigger");
+  const pageCentre = { x: page.width / 2, y: page.height / 2 };
+  const centreOf = (area: BoardArea) => ({
+    x: area.x + area.width / 2,
+    y: area.y + area.height / 2,
+  });
+
+  it("R24: a new step wholly in view leaves the view as it is", () => {
+    const inside = { x: 100, y: 100, ...size };
+
+    expect(viewportShowingNewStep(INITIAL_BOARD_VIEWPORT, inside, belowTools, page)).toBe(
+      INITIAL_BOARD_VIEWPORT,
+    );
+    // Its edges on the edges of what is in view are still in view.
+    expect(viewportShowingNewStep(INITIAL_BOARD_VIEWPORT, belowTools, belowTools, page)).toBe(
+      INITIAL_BOARD_VIEWPORT,
+    );
+  });
+
+  it("R24: a new step under the tools or past an edge comes to the middle of the page", () => {
+    const underTools = { x: 100, y: 20, ...size };
+    const pastBottom = { x: 100, y: page.height - 20, ...size };
+    const pastRight = { x: page.width - 20, y: 100, ...size };
+    const pastLeft = { x: -20, y: 100, ...size };
+
+    for (const area of [underTools, pastBottom, pastRight, pastLeft]) {
+      const shown = viewportShowingNewStep(INITIAL_BOARD_VIEWPORT, area, belowTools, page);
+
+      expect(shown.zoom).toBe(1);
+      expect(screenToBoard(shown, pageCentre)).toEqual(centreOf(area));
+    }
+  });
+
+  it("R24: a new step out of view is centred at no less than the design's zoom", () => {
+    const far = { x: 5000, y: 5000, ...size };
+
+    const shown = viewportShowingNewStep({ x: 0, y: 0, zoom: 0.25 }, far, belowTools, page);
+
+    expect(shown.zoom).toBe(0.8);
+    expect(screenToBoard(shown, pageCentre).x).toBeCloseTo(centreOf(far).x);
+    expect(screenToBoard(shown, pageCentre).y).toBeCloseTo(centreOf(far).y);
+    expect(viewportShowingNewStep({ x: 0, y: 0, zoom: 2 }, far, belowTools, page).zoom).toBe(2);
+  });
+
+  it("R24: a new step in view of a view zoomed far out is not zoomed to", () => {
+    const zoomedOut = { x: 0, y: 0, zoom: 0.25 };
+
+    expect(viewportShowingNewStep(zoomedOut, { x: 1000, y: 1000, ...size }, belowTools, page)).toBe(
+      zoomedOut,
+    );
   });
 });
 
@@ -309,12 +386,32 @@ describe("Boxes and Sub-canvases", () => {
     ).toEqual({ width: 200, height: 62 });
   });
 
+  it("R46: a Trigger is as tall as the design's Start and wider, and is given that room before it is added", () => {
+    expect(stepSize(trigger("nightly", 0, 0))).toEqual({ width: 280, height: 62 });
+    expect(stepSizeOfKind("trigger")).toEqual({ width: 280, height: 62 });
+    expect(stepSizeOfKind("box")).toEqual({ width: 300, height: 176 });
+  });
+
   it("R10: a Line that is being drawn ends on the step under the pointer", () => {
     const board = { boxes: [box("a", 0, 0)], steps: [check("check", 400, 0)] };
 
     expect(stepAt(board, { x: 10, y: 10 })?.id).toBe("a");
     expect(stepAt(board, { x: 450, y: 50 })?.id).toBe("check");
     expect(stepAt(board, { x: 350, y: 50 })).toBeNull();
+  });
+
+  it("R24: a Line let go on empty space was meant for a Sub-canvas only when it came from outside it", () => {
+    const ci = subCanvas("ci", 0, 0);
+    const docs = subCanvas("docs", 800, 0);
+    const inside = { ...check("inside", 20, 60), subCanvasId: ci.id };
+    const loose = check("loose", 0, 600);
+    const board = { subCanvases: [ci, docs], boxes: [], steps: [inside, loose] };
+    const emptyOfCi = { x: 500, y: 300 };
+
+    expect(lineIsForSubCanvas(board, loose.id, emptyOfCi)).toBe(true);
+    expect(lineIsForSubCanvas(board, inside.id, { x: 1200, y: 300 })).toBe(true);
+    expect(lineIsForSubCanvas(board, inside.id, emptyOfCi)).toBe(false);
+    expect(lineIsForSubCanvas(board, loose.id, { x: 500, y: 700 })).toBe(false);
   });
 
   it("R3: where two Sub-canvases overlap, the one drawn on top holds the point", () => {
@@ -390,15 +487,6 @@ describe("Boxes and Sub-canvases", () => {
     expect(positions[0]).toEqual({ x: 10, y: 10 });
   });
 
-  it("R7: a Box added from the toolbar does not hide the Box added before it", () => {
-    const first = freePosition({ x: 10, y: 10 }, []);
-    const second = freePosition({ x: 10, y: 10 }, [first]);
-    const third = freePosition({ x: 10, y: 10 }, [first, second]);
-
-    expect(first).toEqual({ x: 10, y: 10 });
-    expect(new Set([first, second, third].map((point) => `${point.x},${point.y}`)).size).toBe(3);
-  });
-
   it("R2: keyboard focus on something out of view pans just far enough to show it", () => {
     const view = { x: 0, y: 0, width: 800, height: 600 };
 
@@ -410,7 +498,13 @@ describe("Boxes and Sub-canvases", () => {
   it("R22: with no limit on the view, a place too far out for a step to move is still answered", () => {
     const far = { x: 1e30, y: 1e30 };
 
-    expect(freePosition(far, [far])).toEqual(far);
+    expect(
+      freePlaceOutside(far, BOARD_BOX_SIZE, {
+        subCanvases: [],
+        boxes: [box("far", far.x, far.y)],
+        steps: [],
+      }),
+    ).toEqual(far);
     expect(
       freeArea({ ...far, width: 10, height: 10 }, [{ ...far, width: 10, height: 10 }]),
     ).toEqual(far);
@@ -430,9 +524,239 @@ describe("Boxes and Sub-canvases", () => {
   });
 });
 
+describe("R24: adding a step outside every Sub-canvas", () => {
+  const nothing = { subCanvases: [], boxes: [], steps: [] };
+  const triggerSize = stepSizeOfKind("trigger");
+  // The design's room between two steps, and between a step and a Sub-canvas (poc.html, `freeOut`).
+  const FROM_STEPS = 14;
+  const FROM_SUB_CANVASES = 16;
+  const apart = (a: BoardArea, b: BoardArea, gap: number) =>
+    a.x >= b.x + b.width + gap ||
+    b.x >= a.x + a.width + gap ||
+    a.y >= b.y + b.height + gap ||
+    b.y >= a.y + a.height + gap;
+
+  it.each([
+    ["a Box on whole units", { x: 500, y: 300 }, "box", { x: 350, y: 212 }],
+    ["a Box between two units", { x: 500.4, y: 300.6 }, "box", { x: 350, y: 213 }],
+    ["a Box left of and above the origin", { x: -1000, y: -1000 }, "box", { x: -1150, y: -1088 }],
+    ["a Trigger", { x: 500, y: 300 }, "trigger", { x: 360, y: 269 }],
+  ] as const)("R24: on an empty Board %s is centred on the view", (_what, centre, kind, place) => {
+    expect(freePlaceOutside(centre, stepSizeOfKind(kind), nothing)).toEqual(place);
+  });
+
+  it("R24: a step keeps its place 14 from a step and 16 from a Sub-canvas, and moves when nearer", () => {
+    // A Box centred on the origin covers x -150 to 150 and y -88 to 88.
+    const centre = { x: 0, y: 0 };
+    const asked = { x: -150, y: -88 };
+    const withBox = (x: number) =>
+      freePlaceOutside(centre, BOARD_BOX_SIZE, { ...nothing, boxes: [box("other", x, -88)] });
+    const withSubCanvas = (x: number) =>
+      freePlaceOutside(centre, BOARD_BOX_SIZE, {
+        ...nothing,
+        subCanvases: [subCanvas("other", x, -88)],
+      });
+
+    expect(withBox(150 + FROM_STEPS)).toEqual(asked);
+    expect(withBox(150 + FROM_STEPS - 1)).not.toEqual(asked);
+    expect(withSubCanvas(150 + FROM_SUB_CANVASES)).toEqual(asked);
+    expect(withSubCanvas(150 + FROM_SUB_CANVASES - 1)).not.toEqual(asked);
+  });
+
+  it("R24: Boxes added at one place go above it, then below, then to the left, each to the nearest clear place", () => {
+    const places: Array<{ x: number; y: number }> = [];
+    for (const name of ["first", "above", "below", "left"]) {
+      const boxes = places.map((place, index) => box(`${name}-${index}`, place.x, place.y));
+      places.push(freePlaceOutside({ x: 150, y: 88 }, BOARD_BOX_SIZE, { ...nothing, boxes }));
+    }
+
+    expect(places).toEqual([
+      { x: 0, y: 0 },
+      { x: 0, y: -192 },
+      { x: 0, y: 192 },
+      { x: -336, y: 0 },
+    ]);
+  });
+
+  it.each([
+    ["left of", { x: -10, y: 200 }],
+    ["right of", { x: 610, y: 200 }],
+    ["above", { x: 300, y: -10 }],
+    ["below", { x: 300, y: 410 }],
+    ["in the corner of", { x: 600, y: 400 }],
+    ["in the middle of", { x: 300, y: 200 }],
+  ])(
+    "R24: with the view centred just %s a Sub-canvas, no step lies partly on it",
+    (_where, centre) => {
+      const ci = subCanvas("ci", 0, 0);
+
+      for (const kind of ["box", "check", "humanApproval", "start", "trigger"] as const) {
+        const size = stepSizeOfKind(kind);
+        const place = freePlaceOutside(centre, size, { ...nothing, subCanvases: [ci] });
+
+        expect(apart({ ...place, ...size }, ci, FROM_SUB_CANVASES)).toBe(true);
+      }
+    },
+  );
+
+  it("R24: ten steps added one after another beside a Sub-canvas lie on nothing", () => {
+    const ci = subCanvas("ci", 0, 0);
+    const placed: Array<BoardBox | BoardStep> = [];
+    for (let index = 0; index < 10; index += 1) {
+      const isBox = index % 2 === 0;
+      const at = freePlaceOutside(
+        { x: 640.5, y: 199.5 },
+        stepSizeOfKind(isBox ? "box" : "trigger"),
+        { subCanvases: [ci], boxes: placed.filter(isBoardBox), steps: placed.filter(isOtherStep) },
+      );
+      placed.push((isBox ? box : trigger)(`step-${index}`, at.x, at.y));
+    }
+
+    const onSomething = placed.filter(
+      (step, index) =>
+        !apart(stepArea(step), ci, FROM_SUB_CANVASES) ||
+        placed.slice(0, index).some((other) => !apart(stepArea(step), stepArea(other), FROM_STEPS)),
+    );
+    expect(placed).toHaveLength(10);
+    expect(onSomething).toEqual([]);
+  });
+
+  it("R24: with no clear place near the view, a step goes below everything, at its left edge", () => {
+    const everywhere = { ...subCanvas("everywhere", -2000, -2000), width: 4000, height: 4000 };
+    const placedOn = (boxes: ReadonlyArray<BoardBox>) =>
+      freePlaceOutside({ x: 0, y: 0 }, triggerSize, {
+        ...nothing,
+        subCanvases: [everywhere],
+        boxes,
+      });
+
+    expect(placedOn([])).toEqual({ x: -2000, y: 2040 });
+    // A Box further left and further down than the Sub-canvas is part of "everything".
+    expect(placedOn([box("low", -2500, 3000)])).toEqual({ x: -2500, y: 3000 + 176 + 40 });
+  });
+});
+
+describe("the place of a step when it is saved", () => {
+  const ci = subCanvas("ci", 0, 0);
+  const centre = { x: 300, y: 200 };
+  const size = stepSizeOfKind("check");
+  const overlap = (a: BoardArea, b: BoardArea) =>
+    a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+  it.each([
+    ["in its Sub-canvas", ci.id],
+    ["outside every Sub-canvas", null],
+  ])(
+    "R24: %s it does not land on a step another client added while it was written",
+    (_where, into) => {
+      const board = { ...EMPTY_BOARD, subCanvases: into === null ? [] : [ci] };
+      const whenAsked = newStepPlace(board, "check", centre, into);
+      const meanwhile = {
+        ...check("meanwhile", whenAsked.at.x, whenAsked.at.y),
+        subCanvasId: into,
+      };
+
+      const whenSaved = newStepPlace({ ...board, steps: [meanwhile] }, "check", centre, into);
+
+      expect(whenSaved.subCanvasId).toBe(into);
+      expect(overlap({ ...whenSaved.at, ...size }, stepArea(meanwhile))).toBe(false);
+    },
+  );
+
+  it("R24: with its Sub-canvas gone it goes outside the others and is part of none", () => {
+    const others = { ...EMPTY_BOARD, subCanvases: [subCanvas("docs", 0, 0)] };
+
+    const place = newStepPlace(others, "check", centre, ci.id);
+
+    expect(place.subCanvasId).toBeNull();
+    expect(place.before).toEqual([]);
+    expect(subCanvasUnder(others.subCanvases, { ...place.at, ...size })).toBeNull();
+  });
+
+  it("R24: a Sub-canvas with room stays as it is, and a full one first grows to hold the step", () => {
+    const empty = { ...EMPTY_BOARD, subCanvases: [ci] };
+    const low = { ...ci, height: 60 };
+    const full = { ...EMPTY_BOARD, subCanvases: [low, subCanvas("below", 0, 100)] };
+
+    const { at, before } = newStepPlace(full, "check", centre, low.id);
+    const [grown, below] = before.reduce<Board>(
+      (board, operation) => applyBoardOperation(board, operation),
+      full,
+    ).subCanvases;
+
+    expect(newStepPlace(empty, "check", centre, ci.id).before).toEqual([]);
+    expect(at.y + size.height).toBeLessThan(grown!.y + grown!.height);
+    expect(below!.y).toBeGreaterThan(grown!.y + grown!.height);
+  });
+});
+
+describe("dropping a Trigger", () => {
+  const ci = subCanvas("ci", 0, 0);
+  const board = {
+    subCanvases: [ci],
+    boxes: [box("other", 1300, 100)],
+    steps: [trigger("nightly", 900, 100)],
+  };
+  const droppedAt = (x: number, y: number) =>
+    moveStepOperations(board, BoardStepId.make("nightly"), x - 900, y - 100, true);
+
+  it("R24: it rests inside the Sub-canvas its centre is on, and becomes part of it", () => {
+    // Its right half would stand out of the Sub-canvas, which ends at 600.
+    expect(droppedAt(450, 100)).toEqual([
+      { type: "step.update", id: "nightly", x: 308, y: 100, subCanvasId: "ci" },
+    ]);
+  });
+
+  it("R24: it is refused partly on a Sub-canvas, and within the design's gap of 6 from it", () => {
+    expect(droppedAt(500, 100)).toBeNull();
+    expect(droppedAt(605, 100)).toBeNull();
+    expect(droppedAt(606, 100)).toEqual([{ type: "step.update", id: "nightly", x: 606, y: 100 }]);
+  });
+
+  it("R24: it is refused on a step, and within the design's gap of 6 from it", () => {
+    expect(droppedAt(1310, 110)).toBeNull();
+    // A Trigger is 280 wide, so at 1015 its right edge is 5 from the Box at 1300.
+    expect(droppedAt(1015, 100)).toBeNull();
+    expect(droppedAt(1014, 100)).toEqual([{ type: "step.update", id: "nightly", x: 1014, y: 100 }]);
+  });
+});
+
 describe("adding a step to a Sub-canvas", () => {
   const ci = subCanvas("ci", 100, 100);
   const size = { width: 200, height: 62 };
+
+  it("R24: a second Trigger does not fit beside the first, so it goes below it", () => {
+    const triggerSize = stepSizeOfKind("trigger");
+
+    const first = freePlaceInSubCanvas(ci, triggerSize, []);
+    const second = freePlaceInSubCanvas(ci, triggerSize, [{ ...first, ...triggerSize }]);
+
+    expect(first).toEqual({ x: 120, y: 158, height: 400 });
+    expect(second).toEqual({ x: 120, y: 254, height: 400 });
+  });
+
+  it("R24: a Sub-canvas with no room for a Trigger grows until it holds one", () => {
+    const low = { ...ci, height: 60 };
+
+    const place = freePlaceInSubCanvas(low, stepSizeOfKind("trigger"), []);
+
+    // The design's `freeIn` (poc.html) makes it taller by the Trigger's 62 and 34 more, and puts
+    // the Trigger 16 above the new bottom.
+    expect(place).toEqual({ x: 120, y: 100 + 156 - 62 - 16, height: 60 + 62 + 34 });
+  });
+
+  it.each(["box", "check", "humanApproval", "start", "trigger"] as const)(
+    "R24: a %s a full Sub-canvas grows for is 16 above the new bottom and clear of what was there",
+    (kind) => {
+      const { height } = stepSizeOfKind(kind);
+      const everywhere = { x: 100, y: 100, width: 600, height: 400 };
+
+      const place = freePlaceInSubCanvas(ci, stepSizeOfKind(kind), [everywhere]);
+
+      expect(ci.y + place.height - (place.y + height)).toBe(16);
+      expect(place.y - (everywhere.y + everywhere.height)).toBe(18);
+    },
+  );
 
   it("a step added to a Sub-canvas goes inside it, clear of the steps already there", () => {
     const first = freePlaceInSubCanvas(ci, size, []);

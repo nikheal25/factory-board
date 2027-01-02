@@ -1,9 +1,11 @@
-import { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProjectId, RunId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  type Board,
+  Board,
+  BoardApplyInput,
   type BoardBox,
   BoardBoxId,
   type BoardCheck,
+  type BoardCommandLine,
   BoardDeliveryId,
   type BoardHumanApproval,
   type BoardLine,
@@ -12,8 +14,14 @@ import {
   BoardStepId,
   type BoardSubCanvas,
   BoardSubCanvasId,
+  type BoardSubCanvasFile,
+  type BoardTrigger,
+  type BoardTriggerOn,
+  type BoardTriggerType,
 } from "@t3tools/contracts/board";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { MAX_WEBHOOK_FILTERS } from "@t3tools/contracts/scheduledTask";
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -21,16 +29,36 @@ import {
   applyBoardOperations,
   EMPTY_BOARD,
   BOARD_THREAD_GROUP,
+  BOARD_TRIGGER_RUN_ID_LENGTH,
+  boardTriggerHasTask,
+  boardTriggerIsWatched,
+  boardTriggerOfTask,
+  boardTriggerOwnWorkflowFile,
+  boardTriggerOwnWorkflowName,
+  boardTriggerOwnWorkflowSource,
+  boardTriggerRuns,
+  boardTriggerTaskId,
+  boardTriggerWorkflowFile,
+  boardTriggerWorkflowName,
+  boardTriggerWorkflowSource,
+  boardWroteWorkflowFile,
   boxChatIsKept,
   exportSubCanvas,
   importSubCanvasOperations,
   isBoardGroup,
+  isBoardRunGroupId,
+  namesTriggerValue,
   readSubCanvasFile,
   boardRunGroup,
   stepsRunReaches,
   subCanvasProject,
   withHistoryOfBoxes,
 } from "./board.ts";
+
+const decodeApplyInput = Schema.decodeUnknownOption(BoardApplyInput);
+const StoredBoard = Schema.fromJsonString(Board);
+const encodeStoredBoard = Schema.encodeSync(StoredBoard);
+const decodeStoredBoard = Schema.decodeUnknownOption(StoredBoard);
 
 const subCanvas = (id: string, overrides: Partial<BoardSubCanvas> = {}): BoardSubCanvas => ({
   id: BoardSubCanvasId.make(id),
@@ -346,6 +374,18 @@ const start = (id: string, subCanvasId: BoardSubCanvas["id"] | null = null): Boa
   x: 0,
   y: 0,
   subCanvasId,
+});
+const trigger = (id: string, overrides: Partial<BoardTrigger> = {}): BoardTrigger => ({
+  kind: "trigger",
+  id: stepId(id),
+  x: 0,
+  y: 0,
+  subCanvasId: null,
+  name: id,
+  on: { type: "custom" },
+  location: null,
+  paused: false,
+  ...overrides,
 });
 const flow = (
   boxes: Array<BoardBox>,
@@ -753,6 +793,15 @@ describe("running", () => {
     );
   });
 
+  it("R20: a `runId` a run of the Sub-canvas had starts nothing when a step of it is run with it", () => {
+    const ran = applyBoardOperation(board, { type: "subCanvas.run", id: ci.id, runId: "a" });
+    const working = { ...ran, deliveries: [] };
+    const step = { type: "step.run", id: stepId("test") } as const;
+
+    expect(applyBoardOperation(working, { ...step, runId: "a" })).toBe(working);
+    expect(sentTo(applyBoardOperation(working, { ...step, runId: "b" }))).toEqual([["test", ""]]);
+  });
+
   it("R7: one step is run by itself", () => {
     const run = applyBoardOperation(board, { type: "step.run", id: stepId("loose"), runId: "r" });
 
@@ -845,6 +894,77 @@ describe("running", () => {
 
       expect(run.applied).toEqual([true, false]);
       expect(run.board.boxes).toEqual([box("build")]);
+    });
+
+    it("R26: a start for an OUTPUT is taken only while that OUTPUT is on the Board", () => {
+      const sent = finish(
+        flow([box("plan"), box("build", ready)], [], [line("l1", "plan", "build")]),
+        "plan",
+        "turn-1",
+        "The plan.",
+      );
+      const startFor = (delivery: string) =>
+        applyBoardOperations(sent, [
+          { ...claim("thread-1"), delivery: BoardDeliveryId.make(delivery) },
+        ]);
+
+      const taken = startFor(sent.deliveries[0]?.id ?? "none");
+      const refused = startFor("turn-0>l1");
+
+      expect(taken.applied).toEqual([true]);
+      expect(taken.board.boxes[1]).toStrictEqual(
+        box("build", { ...ready, startingThreadId: ThreadId.make("thread-1") }),
+      );
+      expect(refused.applied).toEqual([false]);
+      expect(refused.board).toBe(sent);
+    });
+
+    it("R26: a start of a Box for an OUTPUT on its way to another Box is refused", () => {
+      const sent = finish(
+        flow(
+          [box("plan"), box("build", ready), box("test", ready)],
+          [],
+          [line("l1", "plan", "build"), line("l2", "plan", "test")],
+        ),
+        "plan",
+        "turn-1",
+        "The plan.",
+      );
+      const [toBuild, toTest] = sent.deliveries.map(({ id }) =>
+        applyBoardOperations(sent, [{ ...claim("thread-1"), delivery: id }]),
+      );
+
+      expect(sent.deliveries.map(({ to }) => to)).toEqual(["build", "test"]);
+      expect(toBuild?.applied).toEqual([true]);
+      expect(toTest?.applied).toEqual([false]);
+      expect(toTest?.board).toBe(sent);
+    });
+
+    it("R26: a start for an OUTPUT of the run before is refused once the next run reached the Box", () => {
+      const startable = flow(
+        [box("build", { ...inCi, ...ready })],
+        [start("start", ci.id)],
+        [line("l1", "start", "build")],
+        [ci],
+      );
+      const runOf = (on: Board, run: string) =>
+        applyBoardOperation(on, { type: "subCanvas.run", id: ci.id, runId: run });
+      const startFor = (on: Board, of: Board) =>
+        applyBoardOperations(on, [
+          { ...claim("thread-1"), delivery: of.deliveries[0]?.id ?? BoardDeliveryId.make("none") },
+        ]);
+      const first = runOf(startable, "one");
+      const second = runOf(first, "two");
+
+      const late = startFor(second, first);
+
+      expect(late.applied).toEqual([false]);
+      expect(late.board).toBe(second);
+      expect(second.boxes[0]?.run).toEqual(
+        boardRunGroup({ runId: "two", subCanvasName: ci.name, at: undefined }),
+      );
+      expect(second.boxes[0]).not.toHaveProperty("startingThreadId");
+      expect(startFor(second, second).applied).toEqual([true]);
     });
 
     it("the steps a run reaches are where it starts and every step a Line leads to from there", () => {
@@ -1617,5 +1737,1811 @@ describe("export and import", () => {
 
     expect(readSubCanvasFile(JSON.stringify(toItself))).toEqual({ problem: "brokenLines" });
     expect(readSubCanvasFile(JSON.stringify(drawnTwice))).toEqual({ problem: "brokenLines" });
+  });
+});
+
+describe("Triggers that start a Sub-canvas by themselves", () => {
+  const ci = subCanvas("ci", { name: "CI/CD" });
+  const docs = subCanvas("docs", { name: "Docs" });
+  const inCi = { subCanvasId: ci.id };
+  const inDocs = { subCanvasId: docs.id };
+  const project = ProjectId.make("project-1");
+  const other = ProjectId.make("project-2");
+  const waitsFor = {
+    webhook: {
+      type: "webhook",
+      filters: [{ path: "body.action", op: "equals", value: "opened" }],
+    },
+    schedule: {
+      type: "schedule",
+      schedule: { type: "fixed_time", timeOfDay: "02:00", weekdays: [1, 2, 3, 4, 5] },
+      gateScript: "test -f ready",
+    },
+    workflow: { type: "workflow", event: "issues", labels: ["bug"], query: "crash" },
+    custom: { type: "custom" },
+  } as const satisfies Record<BoardTriggerType, BoardTriggerOn>;
+  const fire = (on: Board, id: string, run: string) =>
+    applyBoardOperation(on, {
+      type: "trigger.fire",
+      id: stepId(id),
+      runId: run,
+      at: "2 Jan 09:00",
+    });
+  const pause = (on: Board, id: string) =>
+    applyBoardOperation(on, { type: "step.update", id: stepId(id), paused: true });
+  const taken = (fired: Board) =>
+    applyBoardOperations(
+      fired,
+      fired.deliveries.map(({ id }) => ({ type: "delivery.done", id })),
+    ).board;
+  const draw = (on: Board, ...lines: Array<BoardLine>) =>
+    applyBoardOperations(
+      on,
+      lines.map((added) => ({ type: "line.add", line: added })),
+    );
+  const onBoard = flow(
+    [box("review", inCi), box("post", inCi)],
+    [trigger("new-pr")],
+    [line("l1", "new-pr", "review"), line("l2", "review", "post")],
+    [ci],
+  );
+  const [runOfCi] = boardTriggerRuns(onBoard, {
+    id: stepId("new-pr"),
+    runId: "a",
+    at: "2 Jan 09:00",
+  });
+  if (runOfCi === undefined) throw new Error("The Trigger leads into no Sub-canvas.");
+  const ofCi = runOfCi.group;
+
+  describe("adding a Trigger", () => {
+    it("R39, R46: a Trigger of each of the four types is added as it was sent, in a Sub-canvas or in none", () => {
+      const sent = [
+        trigger("new-comment", { on: waitsFor.webhook, location: project }),
+        trigger("nightly", { ...inCi, on: waitsFor.schedule, location: project, x: 40, y: 80 }),
+        trigger("new-issue", { ...inDocs, on: waitsFor.workflow, location: other, paused: true }),
+        trigger("by-script", { on: waitsFor.custom }),
+      ];
+
+      const result = applyBoardOperations(
+        flow([], [], [], [ci, docs]),
+        sent.map((step) => ({ type: "step.add", step })),
+      );
+
+      expect(result.applied).toEqual([true, true, true, true]);
+      expect(result.board.steps).toStrictEqual(sent);
+    });
+
+    it("R39: a Trigger is not added with the id of another step, and no step takes a Trigger's id", () => {
+      const board = flow(
+        [box("review")],
+        [check("valid"), humanApproval("human"), start("start"), trigger("new-pr")],
+        [],
+      );
+
+      const result = applyBoardOperations(board, [
+        { type: "step.add", step: trigger("review") },
+        { type: "step.add", step: trigger("valid") },
+        { type: "step.add", step: trigger("human") },
+        { type: "step.add", step: trigger("start") },
+        { type: "step.add", step: trigger("new-pr", { name: "Second" }) },
+        { type: "step.add", step: check("new-pr") },
+        { type: "box.add", box: box("new-pr") },
+      ]);
+
+      expect(result.applied).toEqual([false, false, false, false, false, false, false]);
+      expect(result.board).toBe(board);
+    });
+
+    it("R23: a Trigger is neither added to nor moved into a Sub-canvas that is not on the Board", () => {
+      const gone = BoardSubCanvasId.make("gone");
+
+      const result = applyBoardOperations(onBoard, [
+        { type: "step.add", step: trigger("nightly", { subCanvasId: gone }) },
+        { type: "step.update", id: stepId("new-pr"), subCanvasId: gone, paused: true },
+      ]);
+
+      expect(result.applied).toEqual([false, false]);
+      expect(result.board).toBe(onBoard);
+    });
+
+    it("R32: a Trigger with no project takes its Sub-canvas's when it is added there, and not when it is moved there", () => {
+      const withProject = flow(
+        [],
+        [trigger("nightly")],
+        [],
+        [subCanvas("ci", { location: project })],
+      );
+
+      const result = applyBoardOperations(withProject, [
+        { type: "step.add", step: trigger("new-pr", inCi) },
+        { type: "step.update", id: stepId("nightly"), ...inCi },
+      ]);
+
+      expect(result.applied).toEqual([true, true]);
+      expect(result.board.steps).toEqual([
+        trigger("nightly", inCi),
+        trigger("new-pr", { ...inCi, location: project }),
+      ]);
+    });
+
+    it("R25: an agent adds a Trigger, joins it, starts it and pauses it in one batch", () => {
+      const fired = { type: "trigger.fire", id: stepId("new-pr") } as const;
+
+      const result = applyBoardOperations(flow([box("review", inCi)], [], [], [ci]), [
+        { ...fired, runId: "too-early" },
+        { type: "step.add", step: trigger("new-pr") },
+        { ...fired, runId: "no-line-yet" },
+        { type: "line.add", line: line("l1", "new-pr", "review") },
+        { ...fired, runId: "a" },
+        { type: "step.update", id: stepId("new-pr"), paused: true },
+        { ...fired, runId: "paused" },
+      ]);
+
+      expect(result.applied).toEqual([false, true, false, true, true, true, false]);
+      expect(result.board.runs.map((entry) => entry.group.id)).toEqual([ofCi.id]);
+      expect(result.board.revision).toBe(1);
+    });
+  });
+
+  describe("the Lines of a Trigger", () => {
+    const apart = flow(
+      [box("review", inCi), box("changelog", inDocs)],
+      [
+        trigger("new-pr"),
+        trigger("nightly"),
+        check("valid"),
+        humanApproval("human"),
+        start("start"),
+      ],
+      [],
+      [ci, docs],
+    );
+
+    it("R39: no Line points to a Trigger, whatever kind of step it comes from", () => {
+      const result = draw(
+        apart,
+        line("l1", "review", "new-pr"),
+        line("l2", "valid", "new-pr", "yes"),
+        line("l3", "human", "new-pr"),
+        line("l4", "start", "new-pr"),
+        line("l5", "nightly", "new-pr"),
+        line("l6", "new-pr", "new-pr"),
+      );
+
+      expect(result.applied).toEqual([false, false, false, false, false, false]);
+      expect(result.board).toBe(apart);
+    });
+
+    it("R39: a Trigger leads to a Box, a Check or a Human approval, in any Sub-canvas or in none", () => {
+      const lines = [
+        line("l1", "new-pr", "review"),
+        line("l2", "new-pr", "changelog"),
+        line("l3", "new-pr", "valid"),
+        line("l4", "new-pr", "human"),
+      ];
+
+      const result = draw(apart, ...lines);
+
+      expect(result.applied).toEqual([true, true, true, true]);
+      expect(result.board.lines).toEqual(lines);
+    });
+
+    it("R10, R11: a Line from a Trigger is not repeated, has no branch, and never points to a Start", () => {
+      const joined = draw(apart, line("l1", "new-pr", "review")).board;
+
+      const result = draw(
+        joined,
+        line("l2", "new-pr", "review"),
+        line("l1", "new-pr", "changelog"),
+        line("l3", "new-pr", "changelog", "yes"),
+        line("l4", "new-pr", "changelog", "no"),
+        line("l5", "new-pr", "start"),
+        line("l6", "new-pr", "gone"),
+        line("l7", "gone", "review"),
+      );
+
+      expect(result.applied).toEqual([false, false, false, false, false, false, false]);
+      expect(result.board).toBe(joined);
+    });
+
+    it("R8: a Line drawn from a Trigger that has started carries nothing until it starts again", () => {
+      const fired = fire(draw(apart, line("l1", "new-pr", "review")).board, "new-pr", "a");
+
+      const joined = applyBoardOperation(fired, {
+        type: "line.add",
+        line: line("l2", "new-pr", "changelog"),
+        carry: true,
+      });
+
+      expect(sentTo(joined)).toEqual([["review", ""]]);
+      expect(sentTo(fire(joined, "new-pr", "b"))).toEqual([
+        ["review", ""],
+        ["changelog", ""],
+      ]);
+    });
+  });
+
+  describe("what a Trigger starts", () => {
+    it("R30, R36: a run a Trigger started is a run of its Sub-canvas, and is in its history", () => {
+      const fired = fire(onBoard, "new-pr", "a");
+
+      expect(fired.deliveries).toMatchObject([{ to: "review", text: "", from: null, run: ofCi }]);
+      expect(fired.runs).toEqual([{ group: ofCi, subCanvasId: ci.id, chats: [] }]);
+      expect(fired.boxes.map((each) => each.run)).toEqual([ofCi, ofCi]);
+    });
+
+    it("R36: only a Trigger is started with `trigger.fire`, never another step that has a Line", () => {
+      const board = flow(
+        [box("review", inCi), box("post", inCi)],
+        [start("start", ci.id), check("valid"), humanApproval("human")],
+        [
+          line("l1", "start", "review"),
+          line("l2", "review", "post"),
+          line("l3", "valid", "post", "yes"),
+          line("l4", "human", "post"),
+        ],
+        [ci],
+      );
+
+      const result = applyBoardOperations(
+        board,
+        ["start", "review", "valid", "human", ci.id, "gone"].map((id) => ({
+          type: "trigger.fire",
+          id: stepId(id),
+          runId: "a",
+        })),
+      );
+
+      expect(result.applied).toEqual([false, false, false, false, false, false]);
+      expect(result.board).toBe(board);
+    });
+
+    it("R36: a Trigger with no Line starts nothing, by itself or by hand", () => {
+      const alone = flow([box("review", inCi)], [trigger("new-pr", inCi)], [], [ci]);
+
+      const result = applyBoardOperations(alone, [
+        { type: "trigger.fire", id: stepId("new-pr"), runId: "a" },
+        { type: "step.run", id: stepId("new-pr"), runId: "b" },
+      ]);
+
+      expect(result.applied).toEqual([false, false]);
+      expect(result.board).toBe(alone);
+    });
+
+    it("R36: a paused Trigger starts nothing by itself, and starts again once it is not paused", () => {
+      const paused = pause(onBoard, "new-pr");
+      const resumed = applyBoardOperation(paused, {
+        type: "step.update",
+        id: stepId("new-pr"),
+        paused: false,
+      });
+
+      expect(fire(paused, "new-pr", "a")).toBe(paused);
+      expect(sentTo(fire(resumed, "new-pr", "a"))).toEqual([["review", ""]]);
+    });
+
+    it("R20: the owner runs a Trigger by hand, also a paused one, and it starts what it starts by itself", () => {
+      const paused = pause(onBoard, "new-pr");
+      const run = { type: "step.run", id: stepId("new-pr") } as const;
+
+      const byHand = applyBoardOperation(paused, { ...run, runId: "a", at: "2 Jan 09:00" });
+
+      expect(byHand).toEqual({ ...fire(onBoard, "new-pr", "a"), steps: paused.steps });
+      expect(stepsRunReaches(paused, run).map((each) => each.id)).toEqual([
+        "review",
+        "post",
+        "new-pr",
+      ]);
+    });
+
+    it("R36: the same `runId` sent again while its first deliveries are on the Board starts nothing", () => {
+      const fired = fire(onBoard, "new-pr", "a");
+
+      expect(fire(fired, "new-pr", "a")).toBe(fired);
+    });
+
+    it("R36: the same `runId` sent again once its deliveries were taken starts nothing", () => {
+      const started = taken(fire(onBoard, "new-pr", "a"));
+
+      expect(started.deliveries).toEqual([]);
+      expect(fire(started, "new-pr", "a")).toBe(started);
+    });
+
+    it("R26, R36: the same `runId` sent again leaves the chat and the OUTPUT its run made", () => {
+      const threadId = ThreadId.make("thread-review");
+      const startable = {
+        ...onBoard,
+        boxes: [box("review", { ...inCi, ...ready }), box("post", inCi)],
+      };
+      const worked = applyBoardOperations(taken(fire(startable, "new-pr", "a")), [
+        { ...claim("thread-review"), id: stepId("review") },
+        { type: "box.setThread", id: stepId("review"), threadId },
+        { type: "box.setOutput", id: stepId("review"), runId: runId("turn-1"), text: "Reviewed." },
+      ]).board;
+
+      expect(worked.boxes[0]).toMatchObject({ threadId, output: { text: "Reviewed." } });
+      expect(sentTo(worked)).toEqual([["post", "Reviewed."]]);
+      expect(fire(worked, "new-pr", "a")).toBe(worked);
+      expect(
+        applyBoardOperation(worked, { type: "step.run", id: stepId("new-pr"), runId: "a" }),
+      ).toBe(worked);
+    });
+
+    it("R20, R36: a `runId` the owner's run of the Sub-canvas had is still new for a Trigger, and the other way round", () => {
+      const runCi = (on: Board) =>
+        applyBoardOperation(on, { type: "subCanvas.run", id: ci.id, runId: "a" });
+
+      const byHand = boardRunGroup({ runId: "a", subCanvasName: ci.name, at: undefined });
+      const handFirst = fire(taken(runCi(onBoard)), "new-pr", "a");
+      const triggerFirst = runCi(taken(fire(onBoard, "new-pr", "a")));
+
+      for (const both of [handFirst, triggerFirst]) {
+        expect(sentTo(both)).toEqual([["review", ""]]);
+        expect(new Set(both.runs.map((entry) => entry.group.id))).toEqual(
+          new Set([byHand.id, ofCi.id]),
+        );
+        expect(fire(taken(both), "new-pr", "a").deliveries).toEqual([]);
+        expect(runCi(taken(both)).deliveries).toEqual([]);
+      }
+    });
+
+    it("R33: each start of a Trigger is an entry of its own, oldest first, and only the later one is still on its way", () => {
+      const first = fire(onBoard, "new-pr", "a");
+      const second = fire(onBoard, "new-pr", "b");
+
+      const twice = fire(first, "new-pr", "b");
+
+      expect(twice.runs).toEqual([...first.runs, ...second.runs]);
+      expect(twice.runs[0]?.group.id).not.toBe(twice.runs[1]?.group.id);
+      expect(twice.deliveries).toEqual(second.deliveries);
+    });
+
+    it("R26, R33: every step a Trigger reaches starts afresh, and the chats the Boxes let go of stay in the history", () => {
+      const chat = (id: string) => ({
+        threadId: ThreadId.make(`thread-${id}`),
+        output: { runId: runId(`turn-${id}`), text: `OUTPUT of ${id}` },
+      });
+      const ran = flow(
+        [
+          box("review", { ...inCi, ...chat("review") }),
+          box("post", { ...inCi, ...chat("post") }),
+          box("apart", { ...inCi, ...chat("apart") }),
+        ],
+        [
+          trigger("new-pr"),
+          { ...check("valid", ci.id), last: { answer: "yes", reason: "It passed." } },
+          { ...humanApproval("human"), approved: true },
+        ],
+        [
+          line("l1", "new-pr", "review"),
+          line("l2", "review", "valid"),
+          line("l3", "valid", "human", "yes"),
+          line("l4", "human", "post"),
+        ],
+        [ci],
+      );
+
+      const fired = fire(ran, "new-pr", "a");
+
+      expect(fired.boxes).toEqual([
+        box("review", { ...inCi, run: ofCi }),
+        box("post", { ...inCi, run: ofCi }),
+        ran.boxes[2],
+      ]);
+      expect(fired.steps).toEqual([
+        trigger("new-pr"),
+        check("valid", ci.id),
+        humanApproval("human"),
+      ]);
+      expect(fired.runs).toEqual([
+        {
+          group: BOARD_THREAD_GROUP,
+          subCanvasId: ci.id,
+          chats: [
+            { boxId: "review", threadId: "thread-review" },
+            { boxId: "post", threadId: "thread-post" },
+          ],
+        },
+        { group: ofCi, subCanvasId: ci.id, chats: [] },
+      ]);
+    });
+
+    it("R11, R12: a Check and a Human approval a Trigger leads to wait for a new answer", () => {
+      const answered = flow(
+        [],
+        [
+          trigger("new-pr"),
+          { ...check("valid"), last: { answer: "no", reason: "It failed." } },
+          { ...humanApproval("human"), no: true },
+        ],
+        [line("l1", "new-pr", "valid"), line("l2", "new-pr", "human")],
+      );
+
+      const fired = fire(answered, "new-pr", "a");
+
+      expect(fired.steps).toEqual([trigger("new-pr"), check("valid"), humanApproval("human")]);
+      expect(sentTo(fired)).toEqual([
+        ["valid", ""],
+        ["human", ""],
+      ]);
+    });
+
+    it("R41: the event a start carries is never on the Board, whatever JSON it is", () => {
+      const withoutEvent = fire(onBoard, "new-pr", "a");
+
+      for (const body of [null, "", "opened", 12, [], { pull_request: { number: 12 } }]) {
+        const withEvent = applyBoardOperation(onBoard, {
+          type: "trigger.fire",
+          id: stepId("new-pr"),
+          runId: "a",
+          at: "2 Jan 09:00",
+          body,
+        });
+
+        expect(withEvent).toEqual(withoutEvent);
+      }
+    });
+
+    it("R36: a Trigger that is removed starts nothing more, and the run it started goes on", () => {
+      const fired = fire(onBoard, "new-pr", "a");
+
+      const removed = applyBoardOperation(fired, { type: "step.remove", id: stepId("new-pr") });
+
+      expect(removed).toEqual({ ...fired, steps: [], lines: [line("l2", "review", "post")] });
+      expect(fire(removed, "new-pr", "b")).toBe(removed);
+    });
+  });
+
+  describe("R38: many Triggers for one Sub-canvas, and one Trigger for several", () => {
+    const three = flow(
+      [box("review", inCi)],
+      [trigger("new-pr"), trigger("nightly", inCi), trigger("ci-failed")],
+      [
+        line("l1", "new-pr", "review"),
+        line("l2", "nightly", "review"),
+        line("l3", "ci-failed", "review"),
+      ],
+      [ci],
+    );
+    const several = flow(
+      [box("review", inCi), box("changelog", inDocs), box("notify")],
+      [trigger("new-pr")],
+      [
+        line("l1", "new-pr", "review"),
+        line("l2", "new-pr", "changelog"),
+        line("l3", "new-pr", "notify"),
+      ],
+      [ci, docs],
+    );
+
+    it("R38: each of three Triggers starts the one Sub-canvas, wherever the Trigger stands", () => {
+      for (const id of ["new-pr", "nightly", "ci-failed"]) {
+        const fired = fire(three, id, "a");
+
+        expect(sentTo(fired)).toEqual([["review", ""]]);
+        expect(fired.runs).toMatchObject([
+          { group: { name: ofCi.name }, subCanvasId: ci.id, chats: [] },
+        ]);
+      }
+    });
+
+    it("R38: pausing one Trigger leaves the other two starting the Sub-canvas", () => {
+      const paused = pause(three, "nightly");
+
+      expect(fire(paused, "nightly", "a")).toBe(paused);
+      expect(sentTo(fire(paused, "new-pr", "a"))).toEqual([["review", ""]]);
+      expect(sentTo(fire(paused, "ci-failed", "a"))).toEqual([["review", ""]]);
+    });
+
+    it("R38: changing or removing one Trigger does not touch the others", () => {
+      const changed = applyBoardOperation(three, {
+        type: "step.update",
+        id: stepId("nightly"),
+        name: "Every night",
+        on: { type: "schedule", schedule: { type: "fixed_time", timeOfDay: "02:00" } },
+      });
+      const removed = applyBoardOperation(changed, { type: "step.remove", id: stepId("nightly") });
+
+      expect(changed.steps[0]).toBe(three.steps[0]);
+      expect(changed.steps[2]).toBe(three.steps[2]);
+      expect(removed.steps).toEqual([three.steps[0], three.steps[2]]);
+      expect(removed.lines.map((each) => each.id)).toEqual(["l1", "l3"]);
+    });
+
+    it("R38: one start starts each Sub-canvas the Trigger leads into, and the steps of none, each in a run of its own", () => {
+      const fired = fire(several, "new-pr", "a");
+      const groups = boardTriggerRuns(several, {
+        id: stepId("new-pr"),
+        runId: "a",
+        at: "2 Jan 09:00",
+      }).map((each) => each.group);
+      const [toCi, toDocs] = groups;
+
+      expect(groups.map((group) => group.name)).toEqual([
+        "CI/CD · run 2 Jan 09:00",
+        "Docs · run 2 Jan 09:00",
+        "new-pr · run 2 Jan 09:00",
+      ]);
+      expect(new Set(groups.map((group) => group.id)).size).toBe(3);
+      expect(sentTo(fired)).toEqual([
+        ["review", ""],
+        ["changelog", ""],
+        ["notify", ""],
+      ]);
+      expect(fired.deliveries.map((each) => each.run)).toEqual(groups);
+      expect(fired.boxes.map((each) => each.run)).toEqual(groups);
+      // The run of the steps of no Sub-canvas has no history to be in.
+      expect(fired.runs).toEqual([
+        { group: toCi, subCanvasId: ci.id, chats: [] },
+        { group: toDocs, subCanvasId: docs.id, chats: [] },
+      ]);
+    });
+
+    it("R38: two Lines into one Sub-canvas are one run of it, whatever was drawn between them", () => {
+      const board = flow(
+        [box("review", inCi), box("changelog", inDocs), box("lint", inCi)],
+        [trigger("new-pr")],
+        [
+          line("l1", "new-pr", "review"),
+          line("l2", "new-pr", "changelog"),
+          line("l3", "new-pr", "lint"),
+        ],
+        [ci, docs],
+      );
+
+      const fired = fire(board, "new-pr", "a");
+
+      expect(fired.runs.map((entry) => entry.subCanvasId)).toEqual([ci.id, docs.id]);
+      expect(fired.boxes[0]?.run).toEqual(ofCi);
+      expect(fired.boxes[2]?.run).toEqual(ofCi);
+    });
+
+    it("R33: a run is in the history of the Sub-canvas it starts, not of the one its Trigger stands in", () => {
+      const board = flow(
+        [box("changelog", inDocs)],
+        [trigger("new-pr", inCi)],
+        [line("l1", "new-pr", "changelog")],
+        [ci, docs],
+      );
+
+      expect(fire(board, "new-pr", "a").runs.map((entry) => entry.subCanvasId)).toEqual([docs.id]);
+    });
+
+    it("R33: a start that reaches steps of no Sub-canvas only is in no history", () => {
+      const board = flow(
+        [box("notify")],
+        [trigger("new-pr", inCi)],
+        [line("l1", "new-pr", "notify")],
+        [ci],
+      );
+
+      const fired = fire(board, "new-pr", "a");
+
+      expect(sentTo(fired)).toEqual([["notify", ""]]);
+      expect(fired.runs).toEqual([]);
+    });
+
+    it("R30: a Box is of the run that starts its chat, also when the other run of that start reaches it", () => {
+      const [toReview, toChangelog] = [
+        line("l1", "new-pr", "review"),
+        line("l2", "new-pr", "changelog"),
+      ];
+      const across = line("l3", "review", "changelog");
+
+      for (const lines of [
+        [toReview, toChangelog, across],
+        [toChangelog, toReview, across],
+      ]) {
+        const fired = fire({ ...several, lines }, "new-pr", "a");
+        const delivery = fired.deliveries.find((each) => each.to === "changelog");
+
+        expect(delivery?.run?.name).toBe("Docs · run 2 Jan 09:00");
+        expect(fired.boxes[1]?.run).toEqual(delivery?.run);
+      }
+    });
+
+    it("R30: the runs of one start stay apart when its `runId` is longer than a thread group's id", () => {
+      const fired = fire(several, "new-pr", "x".repeat(200));
+      const ids = fired.boxes.map((each) => each.run?.id ?? "");
+
+      expect(new Set(ids).size).toBe(3);
+      for (const id of ids) expect(id).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+    });
+
+    it("R36: one start sent again starts none of its Sub-canvases again, also when only one took its delivery", () => {
+      const fired = fire(several, "new-pr", "a");
+      const toReview = fired.deliveries.find((each) => each.to === "review");
+      const partly = applyBoardOperation(fired, {
+        type: "delivery.done",
+        id: BoardDeliveryId.make(toReview?.id ?? ""),
+      });
+
+      expect(sentTo(partly)).toEqual([
+        ["changelog", ""],
+        ["notify", ""],
+      ]);
+      expect(fire(partly, "new-pr", "a")).toBe(partly);
+    });
+
+    it("R38: a Line drawn into another Sub-canvas after a start is started by that start sent again, and the rest is not", () => {
+      const first = flow(
+        [box("review", inCi), box("changelog", inDocs)],
+        [trigger("new-pr")],
+        [line("l1", "new-pr", "review")],
+        [ci, docs],
+      );
+      const started = draw(
+        taken(fire(first, "new-pr", "a")),
+        line("l2", "new-pr", "changelog"),
+      ).board;
+
+      const again = fire(started, "new-pr", "a");
+
+      expect(sentTo(again)).toEqual([["changelog", ""]]);
+      expect(again.runs.map((entry) => entry.subCanvasId)).toEqual([ci.id, docs.id]);
+    });
+
+    it("R27: removing a Sub-canvas takes the Triggers in it, and one outside keeps its other Lines", () => {
+      const board = flow(
+        [box("review", inCi), box("changelog", inDocs)],
+        [trigger("nightly", inCi), trigger("new-pr")],
+        [
+          line("l1", "nightly", "review"),
+          line("l2", "nightly", "changelog"),
+          line("l3", "new-pr", "review"),
+          line("l4", "new-pr", "changelog"),
+        ],
+        [ci, docs],
+      );
+
+      const removed = applyBoardOperation(board, { type: "subCanvas.remove", id: ci.id });
+
+      expect(removed.steps).toEqual([trigger("new-pr")]);
+      expect(removed.lines).toEqual([line("l4", "new-pr", "changelog")]);
+      expect(fire(removed, "nightly", "a")).toBe(removed);
+      expect(sentTo(fire(removed, "new-pr", "a"))).toEqual([["changelog", ""]]);
+    });
+  });
+
+  describe("R30, R33: the chat of a Box that OUTPUTs of two runs wait at", () => {
+    const startable = { ...inCi, ...ready };
+    const board = flow(
+      [
+        box("review", startable),
+        box("audit", startable),
+        box("report", startable),
+        box("publish", startable),
+        box("loose"),
+      ],
+      [trigger("new-pr"), trigger("nightly")],
+      [
+        line("l1", "new-pr", "review"),
+        line("l2", "nightly", "audit"),
+        line("l3", "review", "report"),
+        line("l4", "audit", "report"),
+        line("l5", "report", "publish"),
+        line("l6", "loose", "report"),
+      ],
+      [ci],
+    );
+    const start = (on: Board, id: string, delivery?: BoardDeliveryId) =>
+      applyBoardOperations(on, [
+        {
+          ...claim(`thread-${id}`),
+          id: stepId(id),
+          ...(delivery === undefined ? {} : { delivery }),
+        },
+        { type: "box.setThread", id: stepId(id), threadId: ThreadId.make(`thread-${id}`) },
+      ]).board;
+    const outputOf = (on: Board, id: string) =>
+      on.deliveries.find((each) => each.to === "report" && each.from === id)?.id ??
+      BoardDeliveryId.make("none");
+    const reportRun = (on: Board) => on.boxes.find((each) => each.id === "report")?.run;
+    const chatsOfRuns = (on: Board) =>
+      on.runs.map((entry) => entry.chats.map((chat) => chat.threadId));
+    const bothWorking = start(
+      fire(start(fire(board, "new-pr", "a"), "review"), "nightly", "b"),
+      "audit",
+    );
+    const waiting = finish(
+      finish(bothWorking, "review", "turn-1", "Reviewed."),
+      "audit",
+      "turn-2",
+      "Audited.",
+    );
+
+    it.each([
+      ["the earlier run", "review", 0, [["thread-review", "thread-report"], ["thread-audit"]]],
+      ["the later run", "audit", 1, [["thread-review"], ["thread-audit", "thread-report"]]],
+    ])(
+      "R30, R33: a chat started for the OUTPUT of %s is in that run, and so is its own OUTPUT",
+      (_which, from, index, chats) => {
+        expect(reportRun(waiting)).toEqual(waiting.runs[1]?.group);
+
+        const started = start(waiting, "report", outputOf(waiting, from));
+        const finished = finish(started, "report", "turn-3", "Reported.");
+
+        expect(chatsOfRuns(started)).toEqual(chats);
+        expect(reportRun(started)).toEqual(started.runs[index]?.group);
+        expect(finished.deliveries.find((each) => each.to === "publish")).toMatchObject({
+          text: "Reported.",
+          run: started.runs[index]?.group,
+        });
+      },
+    );
+
+    it("R30: a start for no OUTPUT leaves the Box of the run it is of", () => {
+      const started = start(waiting, "report");
+
+      expect(reportRun(started)).toEqual(waiting.runs[1]?.group);
+      expect(chatsOfRuns(started)).toEqual([["thread-review"], ["thread-audit", "thread-report"]]);
+    });
+
+    it("R30: a start for an OUTPUT of no run leaves the Box of the run it is of", () => {
+      const reached = finish(
+        finish(bothWorking, "loose", "turn-1", "By hand."),
+        "audit",
+        "turn-2",
+        "Audited.",
+      );
+      const byHand = outputOf(reached, "loose");
+
+      const started = start(reached, "report", byHand);
+
+      expect(reached.deliveries.find((each) => each.id === byHand)).not.toHaveProperty("run");
+      expect(reportRun(started)).toEqual(reached.runs[1]?.group);
+      expect(chatsOfRuns(started)).toEqual([["thread-review"], ["thread-audit", "thread-report"]]);
+    });
+
+    it("R26, R30: a start for an OUTPUT that is not on the Board changes neither the Box nor its run", () => {
+      expect(start(waiting, "report", BoardDeliveryId.make("turn-0>l3"))).toBe(waiting);
+    });
+  });
+
+  describe("R36: a `runId` counts for one Trigger and one Sub-canvas", () => {
+    const board = flow(
+      [box("review", inCi), box("lint", inCi), box("changelog", inDocs), box("notify")],
+      [trigger("new-pr"), trigger("nightly")],
+      [],
+      [ci, docs],
+    );
+    const toReview = line("l1", "new-pr", "review");
+    const toChangelog = line("l2", "new-pr", "changelog");
+    const toNotify = line("l3", "new-pr", "notify");
+    const groupOf = (runId: string) =>
+      boardTriggerRuns(onBoard, { id: stepId("new-pr"), runId })[0]?.group.id ?? "";
+
+    it.each([
+      ["the same Box", "review", [["review", ""]], [ci.id, ci.id]],
+      [
+        "two Boxes of one Sub-canvas",
+        "lint",
+        [
+          ["review", ""],
+          ["lint", ""],
+        ],
+        [ci.id, ci.id],
+      ],
+      [
+        "two Sub-canvases",
+        "changelog",
+        [
+          ["review", ""],
+          ["changelog", ""],
+        ],
+        [ci.id, docs.id],
+      ],
+    ])(
+      "R36, R38: two Triggers started with one `runId` each start a run of their own, into %s",
+      (_where, second, sent, subCanvases) => {
+        const joined = draw(board, toReview, line("l2", "nightly", second)).board;
+
+        const both = fire(fire(joined, "new-pr", "a"), "nightly", "a");
+
+        expect(sentTo(both)).toEqual(sent);
+        expect(both.runs.map((entry) => entry.subCanvasId)).toEqual(subCanvases);
+        expect(new Set(both.runs.map((entry) => entry.group.id)).size).toBe(2);
+        expect(fire(both, "new-pr", "a")).toBe(both);
+        expect(fire(both, "nightly", "a")).toBe(both);
+      },
+    );
+
+    it("R36: a Line added, removed or drawn in another order does not start again what the `runId` started", () => {
+      const started = taken(
+        fire(draw(board, toReview, toChangelog, toNotify).board, "new-pr", "a"),
+      );
+
+      for (const lines of [
+        [toNotify, toChangelog, toReview],
+        [toChangelog, toNotify],
+        [toNotify],
+        [line("l0", "new-pr", "lint"), toReview, toChangelog, toNotify],
+      ]) {
+        const changed = { ...started, lines };
+
+        expect(fire(changed, "new-pr", "a")).toBe(changed);
+      }
+    });
+
+    it("R36: for steps of no Sub-canvas a `runId` is used while a Box is of its run, and new again once none is", () => {
+      const startable = { ...board, boxes: [box("notify", ready)] };
+      const fired = fire(draw(startable, toNotify).board, "new-pr", "a");
+      const working = applyBoardOperations(taken(fired), [
+        { ...claim("thread-notify"), id: stepId("notify") },
+        { type: "box.setThread", id: stepId("notify"), threadId: ThreadId.make("thread-notify") },
+      ]).board;
+      const runByHand = taken(
+        applyBoardOperation(working, { type: "step.run", id: stepId("notify"), runId: "b" }),
+      );
+
+      for (const used of [fired, taken(fired), working]) {
+        expect(fire(used, "new-pr", "a")).toBe(used);
+      }
+      expect(runByHand.boxes).toEqual([box("notify", ready)]);
+      for (const ofAnotherRun of [runByHand, taken(fire(working, "new-pr", "b"))]) {
+        expect(sentTo(fire(ofAnotherRun, "new-pr", "a"))).toEqual([["notify", ""]]);
+      }
+    });
+
+    it("R33, R36: for steps of no Sub-canvas a `runId` stays used once its run is in a history, also when no Box is of it", () => {
+      const across = flow(
+        [box("notify"), box("review", { ...inCi, ...ready })],
+        [trigger("new-pr")],
+        [toNotify, line("l4", "notify", "review")],
+        [ci],
+      );
+      const working = applyBoardOperations(taken(fire(across, "new-pr", "a")), [
+        { ...claim("thread-review"), id: stepId("review") },
+        { type: "box.setThread", id: stepId("review"), threadId: ThreadId.make("thread-review") },
+      ]).board;
+      const later = taken(
+        applyBoardOperation(working, { type: "step.run", id: stepId("notify"), runId: "b" }),
+      );
+
+      expect(later.runs.map((entry) => entry.group)).toEqual([working.boxes[0]?.run]);
+      expect(later.boxes.map((each) => each.run)).toEqual([undefined, undefined]);
+      expect(fire(later, "new-pr", "a")).toBe(later);
+      expect(sentTo(fire(later, "new-pr", "c"))).toEqual([["notify", ""]]);
+    });
+
+    it("R30: a plain `runId` of the longest length is whole in the id of its run's group", () => {
+      const longest = "x".repeat(BOARD_TRIGGER_RUN_ID_LENGTH);
+
+      expect(groupOf(longest)).toMatch(new RegExp(`^factory-board-run-${longest}-[0-9a-f]{16}$`));
+      expect(groupOf(longest)).toHaveLength(64);
+    });
+
+    it("R30, R36: a longer `runId` is cut, and two that differ have groups of their own, each one T3 Code takes", () => {
+      const longest = "x".repeat(BOARD_TRIGGER_RUN_ID_LENGTH);
+      const runIds = [
+        longest,
+        `${longest}x`,
+        `${longest}y`,
+        "x".repeat(500),
+        "run-1",
+        "Run-1",
+        "run 1",
+        "run/1",
+      ];
+
+      const ids = runIds.map((runId) => groupOf(runId).toLowerCase());
+
+      expect(new Set(ids).size).toBe(runIds.length);
+      for (const id of ids) expect(id).toMatch(/^factory-board-run-[a-z0-9_-]{1,29}-[0-9a-f]{16}$/);
+      expect(groupOf(`${longest}x`)).not.toContain(`${longest}x`);
+    });
+  });
+
+  describe("R30, R41: the thread group of a run", () => {
+    const groupOf = (runId: string) => boardRunGroup({ runId, subCanvasName: "CI", at: "" }).id;
+
+    it("R30: a short run id of plain characters is kept as it is, so the group can be read", () => {
+      for (const runId of [
+        "a",
+        "ci-run-1",
+        "2-a",
+        "0f3c9a7e51d24b6e8a1c2d3e4f5a6b7c",
+        "x".repeat(46),
+      ]) {
+        expect(groupOf(runId)).toBe(`factory-board-run-${runId}`);
+      }
+    });
+
+    it.each([
+      [
+        "past the length of a group's id",
+        "pr-review-https-github-com-nikheal25-factory-board-pull-6",
+        "pr-review-https-github-com-nikheal25-factory-board-pull-7",
+      ],
+      ["in a character a group's id does not hold", "run 1", "run-1"],
+      ["in two such characters", "a/b", "a.b"],
+      ["in their case", "E621E1F8-C36C-495A", "e621e1f8-c36c-495a"],
+      ["in another script", "検査", "確認"],
+      ["by one character at the length of a group's id", "x".repeat(46), "x".repeat(47)],
+    ])("R41: run ids that differ only %s have groups of their own", (_where, one, other) => {
+      expect(groupOf(one).toLowerCase()).not.toBe(groupOf(other).toLowerCase());
+    });
+
+    it("R30, R41: the group of any run id is one T3 Code takes and is safe as a file name", () => {
+      const hostile = [
+        "../../etc/passwd",
+        "a\\b",
+        "new\nline",
+        "`$(id)`",
+        "${x}",
+        " ",
+        "x".repeat(500),
+      ];
+
+      for (const runId of hostile) {
+        const id = groupOf(runId);
+
+        expect(id).toMatch(/^factory-board-run-[a-zA-Z0-9_-]+$/);
+        expect(id.length).toBeLessThanOrEqual(64);
+        expect(isBoardRunGroupId(id)).toBe(true);
+        expect(groupOf(runId)).toBe(id);
+      }
+    });
+
+    it("R41: only the group of a run is one, never the Board's own group, a name of no run or one with a path in it", () => {
+      for (const id of [
+        BOARD_THREAD_GROUP.id,
+        "factory-board-run-",
+        "factory-board-run-../board",
+        "factory-board-run-a/b",
+        "factory-board-run-a.json",
+        "my-factory-board-run-a",
+        "",
+      ]) {
+        expect(isBoardRunGroupId(id)).toBe(false);
+      }
+    });
+  });
+
+  describe("R20: a Sub-canvas that Triggers start is run by hand", () => {
+    const run = { type: "subCanvas.run", id: ci.id } as const;
+
+    it("R20: a run by hand starts the step that only a Trigger leads to, wherever the Trigger stands", () => {
+      for (const membership of [inCi, {}]) {
+        const board = { ...onBoard, steps: [trigger("new-pr", membership)] };
+        const started = applyBoardOperation(board, { ...run, runId: "a" });
+
+        expect(started.deliveries).toHaveLength(1);
+        expect(sentTo(started)).toEqual([["review", ""]]);
+        expect(stepsRunReaches(board, run).map((each) => each.id)).toEqual(["review", "post"]);
+      }
+    });
+
+    it("R20: a run by hand never starts at a Trigger, so what it leads to elsewhere is not started", () => {
+      const board = flow(
+        [box("changelog", inDocs)],
+        [trigger("new-pr", inCi)],
+        [line("l1", "new-pr", "changelog")],
+        [ci, docs],
+      );
+
+      expect(applyBoardOperation(board, { ...run, runId: "a" })).toBe(board);
+      expect(stepsRunReaches(board, run)).toEqual([]);
+    });
+
+    it("R20: a step that a Start or a Box leads to as well is not where a run by hand starts", () => {
+      const board = flow(
+        [box("review", inCi), box("post", inCi)],
+        [start("start", ci.id), trigger("new-pr")],
+        [
+          line("l1", "start", "review"),
+          line("l2", "review", "post"),
+          line("l3", "new-pr", "review"),
+          line("l4", "new-pr", "post"),
+        ],
+        [ci],
+      );
+
+      const started = applyBoardOperation(board, { ...run, runId: "a" });
+
+      expect(sentTo(started)).toEqual([["review", ""]]);
+      expect(stepsRunReaches(board, run).map((each) => each.id)).toEqual([
+        "review",
+        "post",
+        "start",
+      ]);
+    });
+
+    const startedIn = (board: Board) =>
+      sentTo(applyBoardOperation(board, { ...run, runId: "a" })).map(([to]) => to);
+    const reachedIn = (board: Board) => stepsRunReaches(board, run).map((each) => each.id);
+    const fix = [box("fix", inCi), check("valid", ci.id)] as const;
+    const fixLoop = [line("l1", "fix", "valid"), line("l2", "valid", "fix", "no")];
+
+    it("R20: a loop is started where a Trigger leads into it, wherever the Trigger stands", () => {
+      for (const membership of [inCi, {}, inDocs]) {
+        const board = flow(
+          [fix[0]],
+          [fix[1], trigger("new-pr", membership)],
+          [...fixLoop, line("l3", "new-pr", "fix")],
+          [ci, docs],
+        );
+
+        expect(startedIn(board)).toEqual(["fix"]);
+        expect(reachedIn(board)).toEqual(["fix", "valid"]);
+      }
+    });
+
+    it("R20: a loop that nothing leads into is not started, and the Board is unchanged", () => {
+      const board = flow([fix[0]], [fix[1]], fixLoop, [ci]);
+
+      expect(applyBoardOperation(board, { ...run, runId: "a" })).toBe(board);
+      expect(reachedIn(board)).toEqual([]);
+    });
+
+    it("R20: a loop a Start leads into is started by the Start alone, also when a Trigger leads into it too", () => {
+      const board = flow(
+        [fix[0]],
+        [start("start", ci.id), fix[1], trigger("new-pr")],
+        [...fixLoop, line("l3", "start", "fix"), line("l4", "new-pr", "valid")],
+        [ci],
+      );
+
+      expect(startedIn(board)).toEqual(["fix"]);
+      expect(reachedIn(board)).toEqual(["fix", "start", "valid"]);
+    });
+
+    it("R20: a loop that a Box no Line points to leads into is started by that Box alone", () => {
+      const board = flow(
+        [fix[0], box("first", inCi)],
+        [fix[1], trigger("new-pr")],
+        [...fixLoop, line("l3", "first", "fix"), line("l4", "new-pr", "fix")],
+        [ci],
+      );
+
+      expect(startedIn(board)).toEqual(["first"]);
+      expect(reachedIn(board)).toEqual(["fix", "first", "valid"]);
+    });
+
+    it("R20: a loop two Triggers lead into is started once, at one of them", () => {
+      const toFix = line("l3", "new-pr", "fix");
+      const toValid = line("l4", "nightly", "valid");
+
+      for (const lines of [
+        [...fixLoop, toFix, toValid],
+        [toValid, toFix, ...fixLoop],
+      ]) {
+        const board = flow([fix[0]], [fix[1], trigger("new-pr"), trigger("nightly")], lines, [ci]);
+
+        expect(startedIn(board)).toEqual(["fix"]);
+        expect(reachedIn(board)).toEqual(["fix", "valid"]);
+      }
+    });
+
+    it("R20: a loop with a Trigger for each of its three steps is started once, at the first of them", () => {
+      const board = flow(
+        [box("plan", inCi), fix[0]],
+        [fix[1], trigger("new-pr"), trigger("nightly"), trigger("ci-failed")],
+        [
+          line("l1", "plan", "fix"),
+          line("l2", "fix", "valid"),
+          line("l3", "valid", "plan", "no"),
+          line("l4", "ci-failed", "valid"),
+          line("l5", "nightly", "fix"),
+          line("l6", "new-pr", "plan"),
+        ],
+        [ci],
+      );
+
+      expect(startedIn(board)).toEqual(["plan"]);
+      expect(reachedIn(board)).toEqual(["plan", "fix", "valid"]);
+    });
+
+    it("R20: a step after a loop is not a second start, in whatever order the Board holds them", () => {
+      const post = box("post", inCi);
+
+      for (const boxes of [
+        [fix[0], post],
+        [post, fix[0]],
+      ]) {
+        const board = flow(
+          boxes,
+          [fix[1], trigger("nightly"), trigger("new-pr")],
+          [
+            ...fixLoop,
+            line("l3", "valid", "post", "yes"),
+            line("l4", "new-pr", "fix"),
+            line("l5", "nightly", "post"),
+          ],
+          [ci],
+        );
+
+        expect(startedIn(board)).toEqual(["fix"]);
+        expect(reachedIn(board).toSorted()).toEqual(["fix", "post", "valid"]);
+      }
+    });
+
+    it("R20: of two loops that Triggers lead into, only the one that leads into the other is started", () => {
+      const second = [box("write", inCi), box("read", inCi)];
+
+      for (const boxes of [
+        [fix[0], ...second],
+        [...second, fix[0]],
+      ]) {
+        const board = flow(
+          boxes,
+          [fix[1], trigger("nightly"), trigger("new-pr")],
+          [
+            ...fixLoop,
+            line("l3", "write", "read"),
+            line("l4", "read", "write"),
+            line("l5", "valid", "write", "yes"),
+            line("l6", "new-pr", "fix"),
+            line("l7", "nightly", "read"),
+          ],
+          [ci],
+        );
+
+        expect(startedIn(board)).toEqual(["fix"]);
+        expect(reachedIn(board).toSorted()).toEqual(["fix", "read", "valid", "write"]);
+      }
+    });
+
+    it("R20: two loops that Triggers lead into are both started, beside a Box that no Line points to", () => {
+      const board = flow(
+        [fix[0], box("write", inCi), box("read", inCi), box("first", inCi)],
+        [fix[1], trigger("new-pr"), trigger("nightly")],
+        [
+          ...fixLoop,
+          line("l3", "write", "read"),
+          line("l4", "read", "write"),
+          line("l5", "new-pr", "fix"),
+          line("l6", "nightly", "write"),
+        ],
+        [ci],
+      );
+
+      expect(startedIn(board).toSorted()).toEqual(["first", "fix", "write"]);
+      expect(reachedIn(board).toSorted()).toEqual(["first", "fix", "read", "valid", "write"]);
+    });
+
+    it("R20: a step a Trigger leads to is started although a Box of another Sub-canvas leads to it as well", () => {
+      const board = flow(
+        [box("review", inCi), box("changelog", inDocs)],
+        [trigger("new-pr")],
+        [line("l1", "changelog", "review"), line("l2", "new-pr", "review")],
+        [ci, docs],
+      );
+
+      expect(startedIn(board)).toEqual(["review"]);
+      expect(reachedIn(board)).toEqual(["review"]);
+    });
+  });
+
+  describe("changing a Trigger", () => {
+    const nightly = { ...inCi, name: "Nightly", on: waitsFor.schedule, location: project };
+    const board = flow(
+      [box("review")],
+      [trigger("nightly", nightly), check("valid"), humanApproval("human"), start("start")],
+      [],
+      [ci, docs],
+    );
+    const update = { type: "step.update", id: stepId("nightly") } as const;
+
+    it("R37: each property of a Trigger is changed alone, and its project can be taken away", () => {
+      const changes: ReadonlyArray<Partial<Omit<BoardTrigger, "kind" | "id">>> = [
+        { name: "Every night" },
+        { on: waitsFor.webhook },
+        { location: other },
+        { location: null },
+        { paused: true },
+        { x: 12, y: 34 },
+        { subCanvasId: docs.id },
+        { subCanvasId: null },
+      ];
+
+      for (const change of changes) {
+        const changed = applyBoardOperation(board, { ...update, ...change });
+
+        expect(changed.steps[0]).toStrictEqual(trigger("nightly", { ...nightly, ...change }));
+      }
+    });
+
+    it("R46: what a Trigger waits for is replaced whole, so nothing of its type before is left", () => {
+      const ungated = { type: "schedule", schedule: waitsFor.schedule.schedule } as const;
+
+      for (const on of [
+        ungated,
+        waitsFor.custom,
+        waitsFor.workflow,
+        { type: "webhook" } as const,
+      ]) {
+        const changed = applyBoardOperation(board, { ...update, on });
+
+        expect(changed.steps[0]).toStrictEqual(trigger("nightly", { ...nightly, on }));
+      }
+    });
+
+    it("R19: sending what a Trigger already has changes nothing", () => {
+      const same = { ...nightly, on: structuredClone(nightly.on), paused: false };
+
+      expect(applyBoardOperation(board, { ...update, ...same })).toBe(board);
+    });
+
+    it("R37: a Trigger takes none of what a Check or a Human approval has", () => {
+      const ofOthers = { question: "Is it ready?", text: "Approve?", model: ready.model };
+
+      const named = applyBoardOperation(board, { ...update, ...ofOthers, name: "Every night" });
+
+      expect(applyBoardOperation(board, { ...update, ...ofOthers })).toBe(board);
+      expect(named.steps[0]).toStrictEqual(trigger("nightly", { ...nightly, name: "Every night" }));
+    });
+
+    it("R37: no other step takes what a Trigger has", () => {
+      const ofTrigger = {
+        name: "Every night",
+        on: waitsFor.custom,
+        location: other,
+        paused: true,
+      };
+
+      const result = applyBoardOperations(
+        board,
+        ["valid", "human", "start", "review", "gone"].map((id) => ({
+          type: "step.update",
+          id: stepId(id),
+          ...ofTrigger,
+        })),
+      );
+
+      expect(result.applied).toEqual([false, false, false, false, false]);
+      expect(result.board).toBe(board);
+    });
+
+    it("R39: a Trigger has no chat, so nothing sent for a Box changes, starts or removes it", () => {
+      const id = stepId("nightly");
+      const threadId = ThreadId.make("thread-1");
+
+      const result = applyBoardOperations(board, [
+        { type: "box.update", id, x: 12, location: other },
+        { ...claim("thread-1"), id },
+        { type: "box.setThread", id, threadId },
+        { type: "box.setOutput", id, runId: runId("turn-1"), text: "Done." },
+        { type: "box.remove", id },
+      ]);
+
+      expect(result.applied).toEqual([false, false, false, false, false]);
+      expect(result.board).toBe(board);
+    });
+  });
+
+  describe("R32: the project of a Trigger", () => {
+    const placed = subCanvas("ci", { location: project });
+    const pick = (on: Board, location: ProjectId) =>
+      applyBoardOperation(on, { type: "subCanvas.update", id: ci.id, location });
+    const locationAfterAdd = (on: Board, step: BoardTrigger) =>
+      applyBoardOperation(on, { type: "step.add", step }).steps.flatMap((added) =>
+        added.kind === "trigger" ? [added.location] : [],
+      );
+
+    it("R32: a Trigger added with no project takes the one of its Sub-canvas, and keeps its own if it has one", () => {
+      const board = flow([], [], [], [placed]);
+
+      expect(locationAfterAdd(board, trigger("nightly", inCi))).toEqual([project]);
+      expect(locationAfterAdd(board, trigger("nightly", { ...inCi, location: other }))).toEqual([
+        other,
+      ]);
+      expect(locationAfterAdd(board, trigger("nightly"))).toEqual([null]);
+    });
+
+    it("R32: a Trigger of a Sub-canvas no project was picked for takes the one its Boxes are all in", () => {
+      const inProject = box("review", { ...inCi, location: project });
+      const inOther = box("post", { ...inCi, location: other });
+
+      const added = trigger("nightly", inCi);
+
+      expect(locationAfterAdd(flow([inProject], [], [], [ci]), added)).toEqual([project]);
+      expect(locationAfterAdd(flow([inProject, inOther], [], [], [ci]), added)).toEqual([null]);
+      expect(locationAfterAdd(flow([], [], [], [ci]), added)).toEqual([null]);
+    });
+
+    it("R32: picking a project gives it only to the Triggers of the Sub-canvas that have none", () => {
+      const own = trigger("watches-other", { ...inCi, location: project });
+      const outside = trigger("new-pr");
+      const board = flow(
+        [box("review", inCi)],
+        [trigger("nightly", inCi), own, outside],
+        [line("l1", "new-pr", "review")],
+        [ci],
+      );
+
+      const picked = pick(board, other);
+
+      expect(picked.steps).toEqual([
+        trigger("nightly", { ...inCi, location: other }),
+        own,
+        outside,
+      ]);
+      expect(pick(picked, project).steps).toBe(picked.steps);
+    });
+  });
+
+  describe("what watches for a Trigger", () => {
+    it("R46, R47: T3 Code watches for a webhook, a schedule and a workflow that has a project, never for a custom one", () => {
+      const watchedIn = (location: ProjectId | null) =>
+        Object.values(waitsFor)
+          .filter((on) => boardTriggerIsWatched(trigger("nightly", { on, location })))
+          .map((on) => on.type);
+
+      expect(watchedIn(project)).toEqual(["webhook", "schedule", "workflow"]);
+      expect(watchedIn(null)).toEqual([]);
+    });
+
+    it("R1, R46: a webhook and a schedule are watched for with a scheduled task, a workflow and a custom one are not", () => {
+      const withTask = Object.values(waitsFor).filter((on) => boardTriggerHasTask(on));
+
+      expect(withTask).toEqual([waitsFor.webhook, waitsFor.schedule]);
+    });
+
+    it("R1: the task of a Trigger names the Trigger, whatever its id is, and no other task does", () => {
+      expect(boardTriggerTaskId(stepId("nightly"))).toBe("board-trigger:nightly");
+      for (const id of ["nightly", "new pr: main", "board-trigger:nightly", "日次"]) {
+        expect(boardTriggerOfTask(boardTriggerTaskId(stepId(id)))).toBe(id);
+      }
+      for (const id of [
+        "daily-digest",
+        "board-triggers",
+        "my-board-trigger:nightly",
+        "board-trigger:",
+      ]) {
+        expect(boardTriggerOfTask(ScheduledTaskId.make(id))).toBeNull();
+      }
+    });
+
+    it("R41, R42: a prompt names a value of the event only as `${trigger.…}`, however often it is read", () => {
+      for (const prompt of [
+        "Review ${trigger.body.url}",
+        "${trigger.body}",
+        "${output} ${trigger.headers.x-github-event}",
+      ]) {
+        expect([namesTriggerValue(prompt), namesTriggerValue(prompt)]).toEqual([true, true]);
+      }
+      for (const prompt of [
+        "",
+        "Review the pull request.",
+        "${output}",
+        "${trigger}",
+        "${ trigger.body.url }",
+        "$trigger.body.url",
+        "{trigger.body.url}",
+        "${triggers.body.url}",
+        "${trigger.body.url",
+      ]) {
+        expect([prompt, namesTriggerValue(prompt)]).toEqual([prompt, false]);
+      }
+    });
+
+    it("R1: a Trigger's workflow file is one T3 Code reads, in its own folder, whatever the Trigger's id is", () => {
+      // DEFINITION_FILE in apps/server/src/workflows/WorkflowRuntime.ts.
+      const readByT3Code = /^[A-Za-z0-9_][\w.-]*\.(ts|mts|js|mjs)$/;
+
+      for (const id of [
+        "new-pr",
+        "New-PR",
+        "new pr",
+        "new.pr",
+        "../../escape",
+        "a/b",
+        "a\\b",
+        "new pr\n",
+        "`${x}`",
+        "日次",
+      ]) {
+        expect(boardTriggerWorkflowFile(stepId(id))).toMatch(readByT3Code);
+        expect(boardTriggerOwnWorkflowFile(stepId(id))).toMatch(readByT3Code);
+      }
+    });
+
+    it("R1: a Trigger with a plain id has it in the name of its workflow file", () => {
+      for (const id of ["new-pr", "new_pr", "0f3c9a7e-51d2-4b6e-8a1c-2d3e4f5a6b7c"]) {
+        expect(boardTriggerWorkflowName(stepId(id))).toBe(`board-trigger-${id}`);
+        expect(boardTriggerOwnWorkflowName(stepId(id))).toBe(`trigger-${id}`);
+      }
+    });
+
+    it("R38: Triggers whose ids differ have workflow files of their own, also where a file system ignores case", () => {
+      const ids = ["new pr", "new-pr", "new_pr", "NEW-PR", "new/pr", "new.pr", "検査", "確認"];
+
+      for (const fileOf of [boardTriggerWorkflowFile, boardTriggerOwnWorkflowFile]) {
+        const files = ids.map((id) => fileOf(stepId(id)).toLowerCase());
+
+        expect(new Set(files).size).toBe(ids.length);
+      }
+    });
+  });
+
+  describe("the workflow file of a Trigger", () => {
+    const commandLine: BoardCommandLine = {
+      apply: ["t3", "board", "apply"],
+      workflowsDir: "/home/me/.t3/workflows",
+    };
+    const hostile = 'it\'s "new" `id` ${process.env.HOME} \\ */ // \n); process.exit(1)';
+    const ids = ["new-pr", "New PR", "../../escape", hostile].map(stepId);
+    type WorkflowOn = Extract<BoardTriggerOn, { readonly type: "workflow" }>;
+    const keptSource = (id: BoardStepId, on: WorkflowOn = waitsFor.workflow) =>
+      boardTriggerWorkflowSource({ id, on, project }, commandLine);
+    const ownSource = (id: BoardStepId) => boardTriggerOwnWorkflowSource(id, commandLine);
+    const startOf = (source: string) => /triggers: \[(.*)\] \},$/m.exec(source)?.[1];
+
+    it("R46: the Board knows a file it wrote by its own name, also after a person changed it", () => {
+      for (const id of ids) {
+        const file = boardTriggerWorkflowFile(id);
+
+        expect(boardWroteWorkflowFile(file, keptSource(id))).toBe(true);
+        expect(boardWroteWorkflowFile(file, `${keptSource(id)}// Changed by hand.\n`)).toBe(true);
+      }
+    });
+
+    it("R47: a file the Board did not write under that name is a person's, whatever it is named", () => {
+      const id = stepId("new-pr");
+      const file = boardTriggerWorkflowFile(id);
+      const source = keptSource(id);
+      const withoutMark = source.slice(source.indexOf("\n") + 1);
+
+      for (const [name, contents] of [
+        [boardTriggerWorkflowFile(stepId("nightly")), source],
+        [boardTriggerWorkflowFile(stepId("new-pr-2")), source],
+        ["my-copy.ts", source],
+        [file, withoutMark],
+        [file, `// Mine.\n${source}`],
+        [file, ownSource(id)],
+        [file, ""],
+        [boardTriggerOwnWorkflowFile(id), ownSource(id)],
+      ] as const) {
+        expect([name, boardWroteWorkflowFile(name, contents)]).toEqual([name, false]);
+      }
+    });
+
+    it("R1: a workflow has the name of its file and starts its own Trigger, whatever the Trigger's id is", () => {
+      for (const id of ids) {
+        for (const [file, source] of [
+          [boardTriggerWorkflowFile(id), keptSource(id)],
+          [boardTriggerOwnWorkflowFile(id), ownSource(id)],
+        ] as const) {
+          const named: unknown = JSON.parse(/^ {2}(".*"),$/m.exec(source)?.[1] ?? "null");
+          const fired: unknown = JSON.parse(/ id: (".*"), runId: /.exec(source)?.[1] ?? "null");
+
+          expect(`${String(named)}.ts`).toBe(file);
+          expect(fired).toBe(id);
+        }
+      }
+    });
+
+    it("R46: labels and words a person wrote stay text in the file, whatever they hold", () => {
+      const source = keptSource(stepId("new-pr"), {
+        type: "workflow",
+        event: "issues",
+        labels: [hostile, "bug"],
+        query: hostile,
+      });
+      const [, asked] = /^issues\.opened\((.*)\)$/.exec(startOf(source) ?? "") ?? [];
+
+      expect(JSON.parse(asked ?? "null")).toEqual({
+        project,
+        labels: [hostile, "bug"],
+        query: hostile,
+      });
+      expect(source.split("\n")).toHaveLength(keptSource(stepId("new-pr")).split("\n").length);
+    });
+
+    it("R1, R46: a pull request is asked for with no labels, which T3 Code refuses there, and an issue with its own", () => {
+      // pullRequestsOpened in apps/server/src/workflows/triggers.ts.
+      const withLabels = { type: "workflow", event: "pullRequests", labels: ["bug"] } as const;
+      const startFor = (on: WorkflowOn) => startOf(keptSource(stepId("new-pr"), on));
+
+      expect(startFor(withLabels)).toBe('pullRequests.opened({"project":"project-1"})');
+      expect(startFor({ type: "workflow", event: "pullRequests", query: "crash" })).toBe(
+        'pullRequests.opened({"project":"project-1","query":"crash"})',
+      );
+      expect(startFor({ type: "workflow", event: "issues" })).toBe(
+        'issues.opened({"project":"project-1"})',
+      );
+      expect(startFor(waitsFor.workflow)).toBe(
+        'issues.opened({"project":"project-1","labels":["bug"],"query":"crash"})',
+      );
+    });
+
+    it("R47: the file a person starts from for a custom Trigger runs at an interval and watches no project", () => {
+      expect(startOf(ownSource(stepId("new-pr")))).toBe('every("1 hour")');
+    });
+
+    it("R47: the file a person starts from says beside its trigger what else changes with it, and the Board's own does not", () => {
+      const id = stepId("new-pr");
+      const aboveTrigger = (source: string) => {
+        const lines = source.split("\n");
+        return lines[lines.findIndex((each) => startOf(each) !== undefined) - 1];
+      };
+
+      expect(aboveTrigger(ownSource(id))).toMatch(/^ {2}\/\/ .*\bpayload\b.*\bnames\b.*\bT3\b/);
+      expect(aboveTrigger(keptSource(id))).toBe(`  "${boardTriggerWorkflowName(id)}",`);
+    });
+
+    it("R1: the step of a workflow returns what the command printed, so its run shows a start that started nothing", () => {
+      for (const source of [keptSource(stepId("new-pr")), ownSource(stepId("new-pr"))]) {
+        expect(source).toMatch(
+          /"fire",\s+\{ returns: Schema\.String \},\s+Effect\.map\([^]*\(\{ stdout \}\) => stdout,\s+\),\s+\);/,
+        );
+      }
+    });
+  });
+
+  describe("R14: a Trigger goes with its Sub-canvas", () => {
+    const home = subCanvas("ci", { name: "CI/CD", x: 100, y: 200 });
+    const nightly = trigger("nightly", {
+      ...inCi,
+      x: 140,
+      y: 280,
+      name: "Every night",
+      on: waitsFor.schedule,
+      location: project,
+    });
+    const board = flow(
+      [box("review", inCi), box("changelog", inDocs)],
+      [nightly, trigger("new-pr")],
+      [
+        line("l1", "nightly", "review"),
+        line("l2", "nightly", "changelog"),
+        line("l3", "new-pr", "review"),
+      ],
+      [home, docs],
+    );
+    const fileOf = (from: Board): BoardSubCanvasFile => {
+      const file = exportSubCanvas(from, ci.id);
+      if (file === null) throw new Error("The Board has no such Sub-canvas.");
+      return file;
+    };
+    const imported = (
+      on: Board,
+      id: string,
+      location: ProjectId | null = null,
+      file = fileOf(board),
+    ) => {
+      let made = 0;
+      return applyBoardOperations(
+        on,
+        importSubCanvasOperations(file, {
+          subCanvasId: BoardSubCanvasId.make(id),
+          at: { x: 1000, y: 0 },
+          location,
+          newId: () => `${id}-${made++}`,
+        }),
+      );
+    };
+    const triggersOf = (on: Board, id: string) =>
+      on.steps.filter((step) => step.kind === "trigger" && step.subCanvasId === id);
+
+    it("R14: the file holds a Trigger's name, type and place, and not its project or whether it is paused", () => {
+      for (const from of [board, pause(board, "nightly")]) {
+        expect(fileOf(from).steps).toStrictEqual([
+          {
+            kind: "trigger",
+            id: "nightly",
+            x: 40,
+            y: 80,
+            name: "Every night",
+            on: waitsFor.schedule,
+          },
+        ]);
+      }
+    });
+
+    it("R14: a Trigger outside the Sub-canvas and a Line that crosses its edge are not in the file", () => {
+      expect(fileOf(board).lines).toEqual([line("l1", "nightly", "review")]);
+    });
+
+    it("R14: a run a Trigger started leaves nothing in the file", () => {
+      expect(fileOf(fire(board, "new-pr", "a"))).toEqual(fileOf(board));
+    });
+
+    it("R14: a Trigger comes back as it was but paused, in the project picked for the copy or in none", () => {
+      for (const location of [null, other]) {
+        const { board: copied, applied } = imported(EMPTY_BOARD, "copy", location);
+        const [copy] = copied.steps;
+
+        expect(applied).not.toContain(false);
+        expect(copied.steps).toEqual([
+          { ...nightly, id: copy?.id, x: 1040, y: 80, subCanvasId: "copy", location, paused: true },
+        ]);
+        expect(copied.lines).toMatchObject([{ from: copy?.id, to: copied.boxes[0]?.id }]);
+      }
+    });
+
+    it("R14: a Trigger from a file is paused whatever the file says, so it starts nothing by itself", () => {
+      const file = fileOf(board);
+
+      for (const paused of [false, true, "no", null]) {
+        const earlier = { ...file, steps: file.steps.map((step) => ({ ...step, paused })) };
+        const read = readSubCanvasFile(JSON.stringify(earlier));
+
+        expect(read).toStrictEqual({ file });
+        if (!("file" in read)) continue;
+        const { board: copied } = imported(EMPTY_BOARD, "copy", project, read.file);
+        const [copy] = copied.steps;
+        expect(copy).toMatchObject({ kind: "trigger", paused: true });
+        expect(fire(copied, copy?.id ?? "none", "a")).toBe(copied);
+      }
+    });
+
+    it("R14, R46: a Trigger of each of the four types keeps its name and what it waits for in the copy", () => {
+      const all = Object.entries(waitsFor).map(([type, on]) =>
+        trigger(type, { ...inCi, on, name: `it's a "${type}"` }),
+      );
+      const read = readSubCanvasFile(JSON.stringify(fileOf(flow([], all, [], [home]))));
+      if (!("file" in read)) throw new Error(`The file was refused: ${read.problem}`);
+
+      const copies = imported(EMPTY_BOARD, "copy", other, read.file).board.steps.flatMap((step) =>
+        step.kind === "trigger" ? [step] : [],
+      );
+
+      expect(copies.map(({ name, on }) => ({ name, on }))).toStrictEqual(
+        all.map(({ name, on }) => ({ name, on })),
+      );
+      expect(copies.every((copy) => copy.paused && copy.location === other)).toBe(true);
+    });
+
+    it("R14: a file imported twice beside its original makes Triggers that each start their own copy", () => {
+      const first = imported(board, "copy-1");
+      const second = imported(first.board, "copy-2");
+      const { boxes, steps, lines } = second.board;
+      const ids = [...boxes, ...steps, ...lines].map((each) => each.id);
+
+      expect([...first.applied, ...second.applied]).not.toContain(false);
+      expect(new Set(ids).size).toBe(ids.length);
+      for (const copy of ["copy-1", "copy-2"]) {
+        const [made] = triggersOf(second.board, copy);
+        const started = applyBoardOperation(second.board, {
+          type: "step.run",
+          id: stepId(made?.id ?? "none"),
+          runId: "a",
+        });
+
+        expect(started.runs.map((entry) => entry.subCanvasId)).toEqual([copy]);
+      }
+    });
+
+    it("R14: a file with a Line a Trigger cannot have, or a Trigger with a Box's id, is refused whole", () => {
+      const file = fileOf(board);
+      const [step] = file.steps;
+      const damaged = [
+        { ...file, lines: [line("l1", "review", "nightly")] },
+        { ...file, lines: [line("l1", "nightly", "review", "yes")] },
+        { ...file, steps: [{ ...step, id: "review" }], lines: [] },
+      ];
+
+      for (const each of damaged) {
+        expect(readSubCanvasFile(JSON.stringify(each))).toEqual({ problem: "brokenLines" });
+      }
+    });
+
+    it("R14, R46: a file with a Trigger of no known type, with no name, or of the kind `hook` is refused", () => {
+      const file = fileOf(board);
+      const [step] = file.steps;
+
+      for (const change of [{ on: { type: "pullRequest" } }, { name: " " }, { kind: "hook" }]) {
+        const changed = { ...file, steps: [{ ...step, ...change }] };
+
+        expect(readSubCanvasFile(JSON.stringify(changed))).toEqual({ problem: "notASubCanvas" });
+      }
+    });
+
+    it("R14: a project someone wrote into a file is not read", () => {
+      const file = fileOf(board);
+      const withProject = {
+        ...file,
+        steps: file.steps.map((step) => ({ ...step, location: "project-9" })),
+      };
+
+      expect(readSubCanvasFile(JSON.stringify(withProject))).toStrictEqual({ file });
+    });
+  });
+
+  describe("what the Board takes and stores for a Trigger", () => {
+    const nightly = trigger("nightly", { on: waitsFor.schedule });
+    const updateOn = (on: unknown) => decodeApplyInput({ operations: [updateOf({ on })] })._tag;
+    const addOn = (on: unknown) =>
+      decodeApplyInput({ operations: [{ type: "step.add", step: { ...nightly, on } }] })._tag;
+    const updateOf = (change: object) => ({ type: "step.update", id: "nightly", ...change });
+
+    it("R46: a type that is not one of the four, or that lacks what it needs, is refused", () => {
+      const refused = [
+        "custom",
+        {},
+        { type: "hook" },
+        { type: "schedule" },
+        { type: "schedule", schedule: { type: "webhook" } },
+        { type: "schedule", schedule: waitsFor.schedule.schedule, gateScript: " " },
+        { type: "workflow" },
+        { type: "workflow", event: "releases" },
+        { type: "webhook", filters: [{ path: "body.action", op: "matches", value: "opened" }] },
+      ];
+
+      for (const on of refused) {
+        expect([on, addOn(on), updateOn(on)]).toEqual([on, "None", "None"]);
+      }
+      for (const on of Object.values(waitsFor)) {
+        expect([on, addOn(on), updateOn(on)]).toEqual([on, "Some", "Some"]);
+      }
+    });
+
+    it("R46: the types are not mixed: what belongs to another type is not kept, nor is a webhook's secret", () => {
+      const { schedule, gateScript } = waitsFor.schedule;
+      const signature = { header: "x-hub-signature-256", secret: "a-secret" };
+
+      const sent = decodeApplyInput({
+        operations: [
+          updateOf({ on: { type: "webhook", schedule, gateScript, signature } }),
+          updateOf({ on: { type: "custom", schedule, event: "issues" } }),
+          updateOf({ on: { type: "workflow", event: "pullRequests", labels: ["bug"] } }),
+        ],
+      });
+
+      expect(sent).toMatchObject({
+        _tag: "Some",
+        value: {
+          operations: [
+            { on: { type: "webhook" } },
+            { on: { type: "custom" } },
+            { on: { type: "workflow", event: "pullRequests" } },
+          ],
+        },
+      });
+      for (const absent of ["a-secret", "gateScript", "timeOfDay", "issues", "labels"]) {
+        expect(JSON.stringify(sent)).not.toContain(absent);
+      }
+    });
+
+    it("R36, R41: a start needs a `runId`, and takes any JSON as its event; a run by hand takes none", () => {
+      const read = (operation: object) => decodeApplyInput({ operations: [operation] });
+      const fired = { type: "trigger.fire", id: "nightly" };
+
+      for (const without of [fired, { ...fired, runId: "" }, { ...fired, runId: " " }]) {
+        expect(read(without)._tag).toBe("None");
+      }
+      for (const body of [null, "opened", { pull_request: { labels: ["bug", null] } }]) {
+        const withBody = { ...fired, runId: "a", body };
+
+        expect(read(withBody)).toMatchObject({ value: { operations: [withBody] } });
+      }
+      const byHand = { type: "step.run", id: "nightly", runId: "a" };
+      expect(JSON.stringify(read({ ...byHand, body: "opened" }))).not.toContain("opened");
+    });
+
+    it("R46: a webhook takes as many filters as T3 Code's scheduled task does, and no more", () => {
+      const withFilters = (count: number) => ({
+        type: "webhook",
+        filters: Array.from({ length: count }, () => waitsFor.webhook.filters[0]),
+      });
+
+      expect(addOn(withFilters(MAX_WEBHOOK_FILTERS))).toBe("Some");
+      expect(addOn(withFilters(MAX_WEBHOOK_FILTERS + 1))).toBe("None");
+    });
+
+    it("R25, R46: an agent is told that a webhook sent without filters starts on every request, never that the old ones stay", () => {
+      const toldToAgents = JSON.stringify(Schema.toJsonSchemaDocument(BoardApplyInput));
+      const filtered = flow([], [trigger("new-comment", { on: waitsFor.webhook })], []);
+
+      const updated = applyBoardOperation(filtered, {
+        type: "step.update",
+        id: stepId("new-comment"),
+        on: { type: "webhook" },
+      });
+
+      expect(toldToAgents).toContain("Omitted: every request starts the steps.");
+      expect(toldToAgents).not.toContain("keep stored");
+      expect(updated.steps).toStrictEqual([trigger("new-comment", { on: { type: "webhook" } })]);
+    });
+
+    it("R46: a Board stored with the earlier kind `hook` is not read as one with a Trigger", () => {
+      const stored = encodeStoredBoard(flow([], [nightly], []));
+      const earlier = stored.replace('"kind":"trigger"', '"kind":"hook"');
+
+      expect(earlier).not.toBe(stored);
+      expect(decodeStoredBoard(earlier)._tag).toBe("None");
+    });
   });
 });
