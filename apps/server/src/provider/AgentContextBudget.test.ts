@@ -28,7 +28,6 @@ import * as DeviceService from "../device/DeviceService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as EnvironmentThemeService from "../environmentTheme.ts";
 import * as BoardChatReader from "../board/BoardChatReader.ts";
-import * as BoardHookEvents from "../board/BoardHookEvents.ts";
 import * as BoardService from "../board/BoardService.ts";
 import * as HomeWidgets from "../homeWidgets.ts";
 import * as GitManager from "../git/GitManager.ts";
@@ -298,10 +297,7 @@ const layerRuntime = RuntimeLayer.layerProduction.pipe(Layer.provideMerge(layerV
 const layerPeerCore = Layer.mergeAll(
   PeerLinks.layer,
   HandoffGit.layer,
-  BoardService.layer.pipe(
-    Layer.provide(BoardChatReader.layer),
-    Layer.provide(BoardHookEvents.layer),
-  ),
+  BoardService.layer.pipe(Layer.provide(BoardChatReader.layer)),
 ).pipe(Layer.provideMerge(layerRuntime));
 
 const layerPeerClients = PeerMcpClient.layer.pipe(Layer.provideMerge(layerPeerCore));

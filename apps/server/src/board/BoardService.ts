@@ -16,11 +16,13 @@ import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   applyBoardOperations,
-  boardHookRuns,
+  boardStep,
   EMPTY_BOARD,
+  isBoardTrigger,
   withHistoryOfBoxes,
 } from "@t3tools/shared/board";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { resolveSelfInvocation, selfInvocationArgs } from "@t3tools/shared/nodeRuntime";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -33,11 +35,19 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
-import { resolveEntryPath } from "../cli/invocation.ts";
+import { resolveInstallLauncher, resolveServerInstallation } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
+import { definitionsOverride } from "../workflows/WorkflowRuntime.ts";
 import * as BoardChatReader from "./BoardChatReader.ts";
-import { type BoardHookEvent, hookEventOfBody, runStartedAt } from "./BoardFlow.logic.ts";
-import * as BoardHookEvents from "./BoardHookEvents.ts";
+import {
+  type BoardEmittingOperation,
+  type BoardTriggerEvent,
+  eventsOfRuns,
+  liveRunGroups,
+  runStartedAt,
+  triggerEventOfBody,
+} from "./BoardFlow.logic.ts";
+import * as BoardTriggerEvents from "./BoardTriggerEvents.ts";
 
 /**
  * The one Board of this environment (R2). It is stored as `board.json` in the state directory, the
@@ -60,20 +70,23 @@ export class BoardService extends Context.Service<
       operations: ReadonlyArray<BoardOperation>,
     ) => Effect.Effect<BoardApplyResult, BoardStorageError>;
     /**
-     * R36: starts a Hook for T3 Code's scheduler. `byHand` is a run the owner asked for, which a
-     * paused Hook does too. R41: `event` is what the Hook emits to the Boxes of the run.
+     * R36: starts a Trigger for T3 Code's scheduler. A paused Trigger starts only `byHand`. R41:
+     * `event` is what the Trigger emits to the Boxes of the run.
      */
-    readonly fireHook: (input: {
+    readonly fireTrigger: (input: {
       readonly id: BoardStepId;
       readonly runId: string;
       readonly byHand: boolean;
-      readonly event: BoardHookEvent | null;
+      readonly event: BoardTriggerEvent | null;
     }) => Effect.Effect<BoardApplyResult, BoardStorageError>;
     /** R15: makes a Box of each existing chat. A chat that is already a Box, or is gone, adds none. */
     readonly addChats: (
       input: BoardAddChatsInput,
     ) => Effect.Effect<BoardAddChatsResult, BoardStorageError | BoardChatReadError>;
-    /** R37: how a program on this machine reaches this Board (`BoardCommandLine`). */
+    /**
+     * R37: how a program on this machine reaches this Board. It names this server's own program
+     * and home, because a `t3` on the PATH can be another install.
+     */
     readonly commandLine: Effect.Effect<BoardCommandLine>;
     /** R35: the usage of a chat as T3 Code holds it, then each change of it (`BoardChatReader`). */
     readonly chatUsage: (
@@ -91,12 +104,18 @@ const decodeStoredHistory = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ runs: Schema.optionalKey(Schema.Unknown) })),
 );
 
+// ../cli/board.ts: what a Trigger's workflow file and a person's own command start a Trigger with.
+const APPLY_COMMAND = ["board", "apply"] as const;
+// Electron opens the desktop app unless it runs as Node (../terminal/browserCommand.ts sets it too).
+const RUN_AS_NODE = "ELECTRON_RUN_AS_NODE";
+const ENV_PROGRAM = "env";
+
 const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const { stateDir, baseDir, workflowsDir } = yield* ServerConfig.ServerConfig;
+  const { stateDir, baseDir, devUrl, mode, workflowsDir } = yield* ServerConfig.ServerConfig;
   const chats = yield* BoardChatReader.BoardChatReader;
-  const events = yield* BoardHookEvents.BoardHookEvents;
+  const events = yield* BoardTriggerEvents.BoardTriggerEvents;
   const boardPath = path.join(stateDir, "board.json");
 
   // None until the file has been read. A failed read stays None, so the next call reads again and
@@ -137,8 +156,11 @@ const make = Effect.gen(function* () {
     Effect.mapError((cause) => new BoardStorageError({ operation: "write", cause })),
   );
 
+  // R41: a server that stopped between keeping an event and dropping it left the event's file.
   const loaded = (current: Option.Option<Board>) =>
-    Option.isSome(current) ? Effect.succeed(current.value) : readStored();
+    Option.isSome(current)
+      ? Effect.succeed(current.value)
+      : Effect.tap(readStored(), (board) => events.keepOnly(liveRunGroups(board)));
 
   const current = SynchronizedRef.modifyEffect(state, (stored) =>
     Effect.map(loaded(stored), (board) => [board, Option.some(board)] as const),
@@ -183,7 +205,7 @@ const make = Effect.gen(function* () {
     if (
       operation.type !== "step.run" &&
       operation.type !== "subCanvas.run" &&
-      operation.type !== "hook.fire"
+      operation.type !== "trigger.fire"
     ) {
       return operation;
     }
@@ -191,61 +213,53 @@ const make = Effect.gen(function* () {
     return { ...operation, at: runStartedAt(now) };
   });
 
-  // R41: the runs that can still start a Box: the ones a Box or an OUTPUT on its way is of.
-  const runsOf = (board: Board): ReadonlySet<string> =>
-    new Set(
-      [...board.boxes, ...board.deliveries].flatMap(({ run }) => (run === undefined ? [] : run.id)),
-    );
-
-  // `emitted` has the event of each operation that starts a Hook with one, by its place in
-  // `operations`.
-  const applyEmitting = Effect.fn("BoardService.apply")(
-    function* (
-      operations: ReadonlyArray<BoardOperation>,
-      emitted: ReadonlyMap<number, BoardHookEvent>,
-    ) {
-      const asked = yield* Effect.forEach(operations, settled);
-      const kept = asked.flatMap((operation, index) =>
-        operation === null ? [] : [{ operation, index }],
+  // Untraced: it runs in the span of `apply` or of `fireTrigger`.
+  const applyEmitting = Effect.fnUntraced(
+    function* (requests: ReadonlyArray<BoardEmittingOperation>) {
+      const asked = yield* Effect.forEach(requests, ({ operation, event }) =>
+        Effect.map(settled(operation), (known) =>
+          known === null ? null : { operation: known, event },
+        ),
       );
+      const kept = asked.filter((request) => request !== null);
       return yield* SynchronizedRef.modifyEffect(state, (stored) =>
         Effect.gen(function* () {
           const board = yield* loaded(stored);
-          const carried = yield* Effect.forEach(kept, ({ operation }) =>
-            Effect.flatMap(carrying(board, operation), timed),
+          const carried = yield* Effect.forEach(kept, ({ operation, event }) =>
+            carrying(board, operation).pipe(
+              Effect.flatMap(timed),
+              Effect.map((ready): BoardEmittingOperation => ({ operation: ready, event })),
+            ),
           );
-          const result = applyBoardOperations(board, carried);
+          const result = applyBoardOperations(
+            board,
+            carried.map(({ operation }) => operation),
+          );
           const accepted = carried.filter((_, index) => result.applied[index]);
           if (accepted.length > 0) {
-            // R41: an event is kept before the Board that starts its run is, so a Box of that
-            // run never starts without it.
+            // R41: kept before the Board is stored, so no Box of a run starts without its event.
             yield* Effect.forEach(
-              carried,
-              (operation, at) => {
-                const event = emitted.get(kept[at]?.index ?? -1);
-                const starts = operation.type === "hook.fire" || operation.type === "step.run";
-                if (event === undefined || !starts || result.applied[at] !== true) {
-                  return Effect.void;
-                }
-                const before = applyBoardOperations(board, carried.slice(0, at)).board;
-                return events.save(
-                  boardHookRuns(before, operation).map((run) => run.group.id),
-                  event,
-                );
-              },
+              eventsOfRuns(board, accepted),
+              ({ groups, event }) => events.save(groups, event),
               { discard: true },
+            ).pipe(
+              Effect.andThen(store(result.board)),
+              Effect.tapError(() => events.keepOnly(liveRunGroups(board))),
             );
-            yield* store(result.board);
             yield* PubSub.publish(changes, {
               type: "operations",
-              operations: accepted,
+              operations: accepted.map(({ operation }) => operation),
               revision: result.board.revision,
             });
-            if (emitted.size > 0) yield* events.keepOnly(runsOf(result.board));
+            // R41: an event is kept while a Box is of its run, so a Box joined later has it too.
+            const live = liveRunGroups(result.board);
+            if ([...liveRunGroups(board)].some((group) => !live.has(group))) {
+              yield* events.keepOnly(live);
+            }
           }
           let next = 0;
           const applied = asked.map(
-            (operation) => operation !== null && result.applied[next++] === true,
+            (request) => request !== null && result.applied[next++] === true,
           );
           return [{ applied, revision: result.board.revision }, Option.some(result.board)] as const;
         }),
@@ -255,24 +269,32 @@ const make = Effect.gen(function* () {
     Effect.uninterruptible,
   );
 
-  // R41: the `body` a program sends with `hook.fire` is the event. It is kept by the server and
-  // is not part of the operation the subscribers are told, which can be as large as a webhook.
-  const apply: BoardService["Service"]["apply"] = (operations) => {
-    const emitted = new Map<number, BoardHookEvent>();
-    const told = operations.map((operation, index) => {
-      if (operation.type !== "hook.fire" || operation.body === undefined) return operation;
-      const { body, ...fire } = operation;
-      emitted.set(index, hookEventOfBody(body));
-      return fire;
-    });
-    return applyEmitting(told, emitted);
-  };
+  const apply: BoardService["Service"]["apply"] = Effect.fn("BoardService.apply")(
+    function* (operations) {
+      return yield* applyEmitting(
+        operations.map((operation) => {
+          if (operation.type !== "trigger.fire" || operation.body === undefined) {
+            return { operation, event: null };
+          }
+          // R41: the body can be as large as a webhook, so the subscribers are not sent it.
+          const { body, ...fire } = operation;
+          return { operation: fire, event: triggerEventOfBody(body) };
+        }),
+      );
+    },
+  );
 
-  const fireHook: BoardService["Service"]["fireHook"] = ({ id, runId, byHand, event }) =>
-    applyEmitting(
-      [{ type: byHand ? "step.run" : "hook.fire", id, runId }],
-      new Map(event === null ? [] : [[0, event]]),
-    );
+  const fireTrigger: BoardService["Service"]["fireTrigger"] = Effect.fn("BoardService.fireTrigger")(
+    function* ({ id, runId, byHand, event }) {
+      const board = yield* current;
+      // `step.run` runs any step, and a task of T3 Code's starts only a Trigger.
+      if (!isBoardTrigger(boardStep(board, id))) {
+        return { applied: [false], revision: board.revision };
+      }
+      const type = byHand ? "step.run" : "trigger.fire";
+      return yield* applyEmitting([{ operation: { type, id, runId }, event }]);
+    },
+  );
 
   const subscribe: BoardService["Service"]["subscribe"] = () =>
     Stream.unwrap(
@@ -315,22 +337,51 @@ const make = Effect.gen(function* () {
     },
   );
 
-  // R37: what is offered to copy must work as copied, so it names this server's own program and
-  // home, not a `t3` that may be another install. T3 Code finds its own entry
-  // (../cli/invocation.ts); run from a file, as a dev server is, it is run with this Node.
+  const ownProgram = Effect.gen(function* () {
+    // A terminal of the desktop app hands its shim on to each server that is started in it.
+    const shim = mode === "desktop" ? yield* resolveInstallLauncher : Option.none<string>();
+    if (Option.isSome(shim)) return [shim.value] as const;
+    const installation = yield* resolveServerInstallation;
+    // An update can remove the version of the executable that runs now.
+    if (installation?.kind === "t3-launcher") return [installation.launcher] as const;
+    const self = yield* resolveSelfInvocation();
+    const own = [self.command, ...selfInvocationArgs(self, [])] as const;
+    const asNode = (yield* HostProcess.Environment)[RUN_AS_NODE];
+    return self.entrypoint === undefined || asNode === undefined
+      ? own
+      : ([ENV_PROGRAM, `${RUN_AS_NODE}=${asNode}`, ...own] as const);
+  });
+
+  // A state that `--base-dir` does not lead to has a dev URL (../terminal/browserCommand.ts).
+  const { stateDir: stateOfBaseDir } = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
+  const location =
+    stateDir === stateOfBaseDir
+      ? ["--base-dir", baseDir]
+      : devUrl === undefined
+        ? []
+        : ["--dev-url", devUrl.href];
+
+  // ../workflows/WorkflowRuntime.ts: the variable names a folder, or one file in place of a folder.
+  const workflows = path.resolve(
+    Option.getOrElse(yield* Effect.orDie(definitionsOverride), () => workflowsDir),
+  );
+  const folderOfWorkflows = fs.stat(workflows).pipe(
+    Effect.map(({ type }) => (type === "File" ? path.dirname(workflows) : workflows)),
+    Effect.orElseSucceed(() => workflows),
+  );
+
   const commandLine = Effect.gen(function* () {
-    const entry = yield* resolveEntryPath;
-    const node = yield* HostProcess.ExecutablePath;
-    const script = (yield* HostProcess.Arguments)[1];
-    const program = entry === script && entry !== node ? [node, entry] : [entry];
-    return { apply: [...program, "board", "apply", "--base-dir", baseDir], workflowsDir };
+    return {
+      apply: [...(yield* ownProgram), ...APPLY_COMMAND, ...location] as const,
+      workflowsDir: yield* folderOfWorkflows,
+    };
   }).pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.provideService(Path.Path, path));
 
   return BoardService.of({
     read: current,
     subscribe,
     apply,
-    fireHook,
+    fireTrigger,
     commandLine,
     addChats,
     chatUsage: chats.usage,
@@ -338,7 +389,9 @@ const make = Effect.gen(function* () {
 });
 
 /**
- * The Board stored in the server's state directory. Needs `ServerConfig`, `BoardChatReader` and
- * `BoardHookEvents`.
+ * The Board stored in the server's state directory, with the events of its runs
+ * (`BoardTriggerEvents`) beside it. Needs `ServerConfig` and `BoardChatReader`.
  */
-export const layer = Layer.effect(BoardService, make);
+export const layer = Layer.effect(BoardService, make).pipe(
+  Layer.provideMerge(BoardTriggerEvents.layer),
+);

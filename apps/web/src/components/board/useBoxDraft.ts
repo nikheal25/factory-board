@@ -228,6 +228,10 @@ export function useSaveBoxDraft(environmentId: EnvironmentId) {
         );
         return;
       }
+      const saved = operations.at(-1);
+      if (saved?.type === "box.add") {
+        useBoxDraftStore.getState().setAdded(environmentId, { x: saved.box.x, y: saved.box.y });
+      }
     }
     forget(input.group.id);
     await navigate({ to: "/board" });

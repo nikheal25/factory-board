@@ -1,10 +1,13 @@
 import { Board, BoardApplyInput, BoardApplyResult } from "@t3tools/contracts/board";
+import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Argument from "effect/cli/Argument";
 import * as Command from "effect/cli/Command";
 
-import { projectLocationFlags } from "./config.ts";
+import { authLocationFlags } from "./config.ts";
+import { resolveHostCliHint } from "./invocation.ts";
 import {
   listAllProjects,
   printJson,
@@ -20,11 +23,11 @@ const BoardResult = Schema.Struct({ board: Board });
 const decodeOperations = Schema.decodeUnknownEffect(
   Schema.fromJsonString(BoardApplyInput.fields.operations),
 );
-const cliFlags = { ...projectLocationFlags, json: true, clientLabel: "t3 board cli" } as const;
+const cliFlags = { ...authLocationFlags, json: true, clientLabel: "t3 board cli" } as const;
 
-const showCommand = Command.make("show", projectLocationFlags).pipe(
+const showCommand = Command.make("show", authLocationFlags).pipe(
   Command.withDescription(
-    "Print the Board as JSON: its Sub-canvases, Boxes, other steps (Hooks too), Lines and deliveries.",
+    "Print the Board as JSON: its Sub-canvases, Boxes, other steps (Triggers too), Lines, deliveries and runs.",
   ),
   Command.withHandler((flags) =>
     withThreadTools(
@@ -36,9 +39,9 @@ const showCommand = Command.make("show", projectLocationFlags).pipe(
   ),
 );
 
-const locationsCommand = Command.make("locations", projectLocationFlags).pipe(
+const locationsCommand = Command.make("locations", authLocationFlags).pipe(
   Command.withDescription(
-    "Print the projects as JSON. A Box's `location` is the id of one of them (R4).",
+    "Print the projects as JSON. The `location` of a Box, a Trigger or a Sub-canvas is the id of one of them.",
   ),
   Command.withHandler((flags) =>
     withThreadTools(
@@ -54,10 +57,10 @@ const locationsCommand = Command.make("locations", projectLocationFlags).pipe(
 );
 
 const applyCommand = Command.make("apply", {
-  ...projectLocationFlags,
+  ...authLocationFlags,
   operations: Argument.String("operations").pipe(
     Argument.withDescription(
-      'A JSON list of Board operations, such as [{"type":"subCanvas.run","id":"ci","runId":"run-1"}], or [{"type":"hook.fire","id":"new-pr","runId":"run-2"}] to start what a Hook starts. .agents/skills/factory-board/SKILL.md lists them.',
+      'A JSON list of Board operations, for example [{"type":"subCanvas.run","id":"ci","runId":"<a new id>"}], or [{"type":"trigger.fire","id":"on-commit","runId":"<a new id>"}] to start what a Trigger starts. The factory-board skill of the Factory Board repository (.agents/skills/factory-board/SKILL.md) lists them.',
     ),
   ),
 }).pipe(
@@ -78,7 +81,20 @@ const applyCommand = Command.make("apply", {
       yield* withThreadTools(
         { ...cliFlags, ...flags },
         Effect.fn("cli.board.apply")(function* (tools) {
-          yield* printJson(yield* tools.call("t3_board_apply", { operations }, BoardApplyResult));
+          const result = yield* tools.call("t3_board_apply", { operations }, BoardApplyResult);
+          if (!result.applied.includes(true)) {
+            const show = yield* resolveHostCliHint(
+              "board show",
+              flags.baseDir,
+              Option.match(flags.devUrl, {
+                onNone: () => [],
+                onSome: ({ href }) => ["--dev-url", href],
+              }),
+            );
+            // Not a failure: a workflow file that fires a paused Trigger must not fail with it.
+            yield* Console.error(`No operation changed the Board. Read it with \`${show}\`.`);
+          }
+          yield* printJson(result);
         }),
       );
     }).pipe(reportThreadErrors),

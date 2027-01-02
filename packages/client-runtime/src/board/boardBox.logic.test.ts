@@ -4,11 +4,23 @@ import {
   ProviderThreadId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import { BoardBoxId, BoardSubCanvasId } from "@t3tools/contracts/board";
+import {
+  BoardBoxId,
+  type BoardStep,
+  BoardStepId,
+  BoardSubCanvasId,
+} from "@t3tools/contracts/board";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
-import { BOARD_THREAD_GROUP, boxStartIds } from "@t3tools/shared/board";
+import {
+  applyBoardOperations,
+  BOARD_THREAD_GROUP,
+  boxStartIds,
+  EMPTY_BOARD,
+} from "@t3tools/shared/board";
+
+import { stepArea, subCanvasUnder } from "./boardCanvas.logic.ts";
 
 import {
   boardGroupChange,
@@ -79,6 +91,76 @@ describe("writing a Box in the new-chat view", () => {
         box: { id, x: 40, y: 80, subCanvasId: null, ...contents, threadId: null },
       },
     ]);
+  });
+
+  describe("R18, R24: a Box written outside every Sub-canvas whose place was taken meanwhile", () => {
+    const addedTo = (board: Parameters<typeof boxDraftOperations>[2]) => {
+      const [operation, ...more] = boxDraftOperations(add, contents, board);
+      if (operation?.type !== "box.add" || more.length > 0) throw new Error("No Box was added");
+      return operation.box;
+    };
+    const other = { ...saved, id: BoardBoxId.make("other"), x: add.x, y: add.y };
+    const trigger: BoardStep = {
+      kind: "trigger",
+      id: BoardStepId.make("nightly"),
+      x: add.x,
+      y: add.y,
+      subCanvasId: null,
+      name: "Nightly",
+      on: { type: "custom" },
+      location: null,
+      paused: false,
+    };
+    const drawnOver = {
+      id: BoardSubCanvasId.make("drawn-over"),
+      name: "CI",
+      x: 0,
+      y: 0,
+      width: 720,
+      height: 440,
+      colour: null,
+    };
+
+    it("R18: it goes to the nearest clear place when another Box is there", () => {
+      // The Box there is 176 high and keeps 14 clear, so four of the design's steps of 48 above it.
+      expect(addedTo({ ...empty, boxes: [other] })).toMatchObject({ x: 40, y: 80 - 4 * 48 });
+    });
+
+    it("R18: it goes to the nearest clear place when a Trigger is there", () => {
+      // A Trigger is 62 high, so two steps of 48 below it are enough.
+      expect(addedTo({ ...empty, steps: [trigger] })).toMatchObject({ x: 40, y: 80 + 2 * 48 });
+    });
+
+    it("R18, R24: it goes wholly outside a Sub-canvas drawn over its place, and is not part of it", () => {
+      const box = addedTo({ ...empty, subCanvases: [drawnOver] });
+
+      expect(box.subCanvasId).toBeNull();
+      expect(subCanvasUnder([drawnOver], stepArea(box))).toBeNull();
+      // 176 high and 16 clear of the Sub-canvas's top edge, or further.
+      expect(box.y).toBeLessThanOrEqual(-176 - 16);
+    });
+
+    it("R4: it keeps the place it was asked for when what was added meanwhile is not there", () => {
+      const elsewhere = { ...other, x: add.x + 314 };
+
+      expect(addedTo({ ...empty, boxes: [elsewhere] })).toMatchObject({ x: 40, y: 80 });
+    });
+
+    it("R4: it keeps the place it was asked for when the Board is not loaded", () => {
+      expect(addedTo(null)).toMatchObject({ x: 40, y: 80, subCanvasId: null });
+    });
+  });
+
+  it("R4: a Box written for a Sub-canvas that is gone is refused by the Board, and nothing is added", () => {
+    const request = { ...add, subCanvasId: BoardSubCanvasId.make("gone") };
+
+    const result = applyBoardOperations(
+      EMPTY_BOARD,
+      boxDraftOperations(request, contents, EMPTY_BOARD),
+    );
+
+    expect(result.applied).toEqual([false]);
+    expect(result.board).toBe(EMPTY_BOARD);
   });
 
   it("R18: two Boxes written for one Sub-canvas at once are not saved on top of each other", () => {

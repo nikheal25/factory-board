@@ -109,7 +109,7 @@ export function BoardSubCanvasProject(props: {
   };
 
   return (
-    <div className="flex min-w-0 shrink items-center text-xs" {...BOARD_CONTROL_PROPS}>
+    <div className="flex min-w-14 shrink items-center px-1 text-xs" {...BOARD_CONTROL_PROPS}>
       <DraftHeroProjectPicker
         pickableGroups={pickableGroups}
         activeProjectRef={activeProjectRef}

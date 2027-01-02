@@ -8,10 +8,10 @@ import {
 import {
   type Board,
   type BoardBox,
+  type BoardCommandLine,
   type BoardDelivery,
   BoardDeliveryId,
   type BoardEditOperation,
-  type BoardHook,
   type BoardLine,
   BoardLineId,
   type BoardOperation,
@@ -22,7 +22,10 @@ import {
   type BoardSubCanvas,
   BoardSubCanvasFile,
   BoardSubCanvasId,
+  type BoardTrigger,
+  type BoardTriggerOn,
 } from "@t3tools/contracts/board";
+import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import * as Schema from "effect/Schema";
 
@@ -77,6 +80,33 @@ export function isBoardGroup(group: Pick<ThreadGroup, "id"> | null | undefined):
 // T3 Code's limits for a thread group (`ThreadGroup` in packages/contracts/src/orchestrationV2.ts).
 const GROUP_ID_LENGTH = 64;
 const GROUP_NAME_LENGTH = 80;
+const RUN_ID_LENGTH = GROUP_ID_LENGTH - RUN_GROUP_PREFIX.length;
+const DIGEST_LENGTH = canonicalJsonDigest("").length;
+
+/**
+ * The longest `runId` a start of a Trigger can be given and still be read whole in the id of its
+ * run's thread group, which ends with a digest of the Trigger and the Sub-canvas (`boardTriggerRuns`).
+ */
+export const BOARD_TRIGGER_RUN_ID_LENGTH = RUN_ID_LENGTH - DIGEST_LENGTH - 1;
+
+const PLAIN_ID = /^[a-z0-9_-]+$/;
+const NOT_IN_A_NAME = /[^a-zA-Z0-9_-]/g;
+
+// Upper case is not plain: a file system may fold it. Any other id ends with a digest of all of it.
+function idInName(id: string, length = Number.POSITIVE_INFINITY): string {
+  if (PLAIN_ID.test(id) && id.length <= length) return id;
+  const digest = canonicalJsonDigest(id);
+  return `${id.replaceAll(NOT_IN_A_NAME, "-").slice(0, length - digest.length - 1)}-${digest}`;
+}
+
+/** R41: whether an id is one `boardRunGroup` makes. Such an id is safe as a file name. */
+export function isBoardRunGroupId(id: string): boolean {
+  return (
+    id.startsWith(RUN_GROUP_PREFIX) &&
+    id.length > RUN_GROUP_PREFIX.length &&
+    id.search(NOT_IN_A_NAME) === -1
+  );
+}
 
 const plainWords = (text: string) => text.replace(/\p{Cc}+/gu, " ").trim();
 
@@ -90,12 +120,11 @@ export function boardRunGroup(run: {
   readonly subCanvasName: string;
   readonly at: string | undefined;
 }): ThreadGroup {
-  const id = `${RUN_GROUP_PREFIX}${run.runId.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
   const at = run.at === undefined ? "" : plainWords(run.at).slice(0, 24);
   const ending = at === "" ? " · run" : ` · run ${at}`;
   const title = plainWords(run.subCanvasName) || "Sub-canvas";
   return {
-    id: id.slice(0, GROUP_ID_LENGTH),
+    id: `${RUN_GROUP_PREFIX}${idInName(run.runId, RUN_ID_LENGTH)}`,
     name: `${title.slice(0, GROUP_NAME_LENGTH - ending.length).trimEnd()}${ending}`,
   };
 }
@@ -124,42 +153,203 @@ export function isBoardBox(step: BoardBox | BoardStep): step is BoardBox {
   return !("kind" in step);
 }
 
-/** Whether a step is a Hook: the step that starts what its Lines lead to by itself (R39). */
-export function isBoardHook(step: BoardBox | BoardStep | undefined): step is BoardHook {
-  return step !== undefined && !isBoardBox(step) && step.kind === "hook";
+/** Whether a step is a Trigger (R39). */
+export function isBoardTrigger(step: BoardBox | BoardStep | undefined): step is BoardTrigger {
+  return step !== undefined && !isBoardBox(step) && step.kind === "trigger";
 }
 
-/** Whether a flow begins at the step: a Start or a Hook. No Line points to one (R10, R39). */
-export function beginsFlow(step: BoardBox | BoardStep): step is BoardStart | BoardHook {
-  return !isBoardBox(step) && (step.kind === "start" || step.kind === "hook");
+/** Whether a flow begins at the step: a Start or a Trigger. No Line points to one (R10, R39). */
+export function beginsFlow(step: BoardBox | BoardStep): step is BoardStart | BoardTrigger {
+  return !isBoardBox(step) && (step.kind === "start" || step.kind === "trigger");
 }
 
-const HOOK_TASK_PREFIX = "board-hook:";
+/** R47: the operation that starts a Trigger, for commands and files that are written as text. */
+export const BOARD_TRIGGER_FIRE = "trigger.fire" satisfies BoardEditOperation["type"];
 
 /**
- * R1: T3 Code watches for what a Hook waits for with one scheduled task of its own. Its id is
- * made from the Hook's, so the Board and T3 Code name the same task without storing its id.
+ * R41: how a Box's prompt names a value of the event that started its run: `${trigger.…}`. R42:
+ * there are no other variables but `${output}` ("but no custom"), so any other `${…}` stays as written.
  */
-export function boardHookTaskId(id: BoardStepId): ScheduledTaskId {
-  return ScheduledTaskId.make(`${HOOK_TASK_PREFIX}${id}`);
-}
+export const BOARD_TRIGGER_VARIABLE = /\$\{trigger\.([^{}]*)\}/g;
 
-/** The Hook a scheduled task is the task of, or null for a task that is not a Hook's. */
-export function boardHookOfTask(id: ScheduledTaskId): BoardStepId | null {
-  return id.startsWith(HOOK_TASK_PREFIX)
-    ? BoardStepId.make(id.slice(HOOK_TASK_PREFIX.length))
-    : null;
+/** R41: whether a prompt names a value of the event, so the event must be read for it. */
+export function namesTriggerValue(prompt: string): boolean {
+  return prompt.search(BOARD_TRIGGER_VARIABLE) !== -1;
 }
 
 /**
- * R37: whether T3 Code watches for what the Hook waits for: its trigger is one of T3 Code's
- * schedules and it has the project a scheduled task needs. A `command` Hook is started by the
- * program that sends `hook.fire`.
+ * R1: whether T3 Code watches for it with a scheduled task (`boardTriggerTaskId`), which is so for
+ * a `webhook` and a `schedule`. A `workflow` has a file instead, and a `custom` has neither.
  */
-export function boardHookIsWatched(hook: BoardHook): hook is BoardHook & {
+export function boardTriggerHasTask(
+  on: BoardTriggerOn,
+): on is Extract<BoardTriggerOn, { readonly type: "webhook" | "schedule" }> {
+  return on.type === "webhook" || on.type === "schedule";
+}
+
+const TRIGGER_TASK_PREFIX = "board-trigger:";
+
+/**
+ * R1: the scheduled task T3 Code watches a `webhook` or `schedule` Trigger with. It is made from
+ * the Trigger's id, so the Board stores no task id.
+ */
+export function boardTriggerTaskId(id: BoardStepId): ScheduledTaskId {
+  return ScheduledTaskId.make(`${TRIGGER_TASK_PREFIX}${id}`);
+}
+
+const isStepId = Schema.is(BoardStepId);
+
+/** The Trigger a scheduled task belongs to, or null for a task that is not a Trigger's. */
+export function boardTriggerOfTask(id: ScheduledTaskId): BoardStepId | null {
+  if (!id.startsWith(TRIGGER_TASK_PREFIX)) return null;
+  const trigger = id.slice(TRIGGER_TASK_PREFIX.length);
+  return isStepId(trigger) ? trigger : null;
+}
+
+const TRIGGER_WORKFLOW_PREFIX = "board-trigger-";
+const OWN_WORKFLOW_PREFIX = "trigger-";
+const WORKFLOW_FILE_EXTENSION = ".ts";
+
+// T3 Code loads only files named so (`DEFINITION_FILE`, apps/server/src/workflows/WorkflowRuntime.ts).
+const workflowName = (prefix: string, id: BoardStepId) => `${prefix}${idInName(id)}`;
+
+/** R1: the name of the workflow, and of its file, T3 Code watches a `workflow` Trigger with. */
+export function boardTriggerWorkflowName(id: BoardStepId): string {
+  return workflowName(TRIGGER_WORKFLOW_PREFIX, id);
+}
+
+/** R47: the name of the workflow, and of its file, a person saves for a `custom` Trigger. */
+export function boardTriggerOwnWorkflowName(id: BoardStepId): string {
+  return workflowName(OWN_WORKFLOW_PREFIX, id);
+}
+
+/** R1: the file in T3 Code's workflows folder that the Board keeps for a `workflow` Trigger. */
+export function boardTriggerWorkflowFile(id: BoardStepId): string {
+  return `${boardTriggerWorkflowName(id)}${WORKFLOW_FILE_EXTENSION}`;
+}
+
+/** R47: the file a person saves in T3 Code's workflows folder for a `custom` Trigger. */
+export function boardTriggerOwnWorkflowFile(id: BoardStepId): string {
+  return `${boardTriggerOwnWorkflowName(id)}${WORKFLOW_FILE_EXTENSION}`;
+}
+
+const keptWorkflowMark = (file: string) =>
+  `// The Factory Board keeps this file as ${file} and writes over a change to it.\n`;
+
+/**
+ * Whether the Board wrote a file of T3 Code's workflows folder: it begins with the Board's mark
+ * for that file name. A copy a person saved under another name does not, so it is theirs.
+ */
+export function boardWroteWorkflowFile(file: string, source: string): boolean {
+  return file.startsWith(TRIGGER_WORKFLOW_PREFIX) && source.startsWith(keptWorkflowMark(file));
+}
+
+/**
+ * R46: whether T3 Code can watch for the Trigger, paused or not. It needs a project, and never does
+ * for `custom`.
+ */
+export function boardTriggerIsWatched(trigger: BoardTrigger): trigger is BoardTrigger & {
   readonly location: ProjectId;
 } {
-  return hook.trigger.type !== "command" && hook.location !== null;
+  return trigger.on.type !== "custom" && trigger.location !== null;
+}
+
+const OWN_WORKFLOW_NOTE =
+  "  // For another trigger, change the payload here too, and both of its names taken from T3 above.\n";
+
+// The names a workflow file takes from `T3`, by what starts it (skills/t3-workflows/SKILL.md).
+const WORKFLOW_STARTS = {
+  pullRequests: { names: "pullRequests, PullRequest", payload: "PullRequest", note: "" },
+  issues: { names: "issues, Issue", payload: "Issue", note: "" },
+  own: { names: "every, Tick", payload: "Tick", note: OWN_WORKFLOW_NOTE },
+} as const;
+const OWN_WORKFLOW_INTERVAL = "1 hour";
+
+// R41: a T3 Code workflow that starts a Trigger and sends what started it as the event. Its step
+// returns what the command printed, so T3 Code shows with the run whether anything started. It does
+// not fail when nothing did, because a run that is resumed asks again and is answered so too.
+function workflowSource(
+  workflow: {
+    readonly name: string;
+    readonly start: keyof typeof WORKFLOW_STARTS;
+    readonly trigger: string;
+  },
+  id: BoardStepId,
+  commandLine: BoardCommandLine,
+): string {
+  const { names, payload, note } = WORKFLOW_STARTS[workflow.start];
+  const [program, ...words] = commandLine.apply;
+  return `import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+const { workflow, step, ${names} } = T3;
+
+workflow(
+  ${JSON.stringify(workflow.name)},
+${note}  { version: 1, payload: ${payload}, triggers: [${workflow.trigger}] },
+  Effect.fn(function* (event, run) {
+    const fire = [{ type: "${BOARD_TRIGGER_FIRE}", id: ${JSON.stringify(id)}, runId: run.id, body: event }];
+    yield* step(
+      "fire",
+      { returns: Schema.String },
+      Effect.map(
+        Effect.tryPromise(() =>
+          promisify(execFile)(${JSON.stringify(program)}, [
+            ...${JSON.stringify(words)},
+            JSON.stringify(fire),
+          ]),
+        ),
+        ({ stdout }) => stdout,
+      ),
+    );
+  }),
+);
+`;
+}
+
+/** R47: the workflow file a person saves for a `custom` Trigger, as it is before they change it. */
+export function boardTriggerOwnWorkflowSource(
+  id: BoardStepId,
+  commandLine: BoardCommandLine,
+): string {
+  return workflowSource(
+    {
+      name: boardTriggerOwnWorkflowName(id),
+      start: "own",
+      trigger: `every(${JSON.stringify(OWN_WORKFLOW_INTERVAL)})`,
+    },
+    id,
+    commandLine,
+  );
+}
+
+/**
+ * R46: the file the Board keeps for a `workflow` Trigger. It watches the tracker of `project` and
+ * begins with the mark `boardWroteWorkflowFile` knows the Board's own files by.
+ */
+export function boardTriggerWorkflowSource(
+  trigger: {
+    readonly id: BoardStepId;
+    readonly on: Extract<BoardTriggerOn, { readonly type: "workflow" }>;
+    readonly project: ProjectId;
+  },
+  commandLine: BoardCommandLine,
+): string {
+  const { id, on, project } = trigger;
+  const watched = {
+    project,
+    ...(on.event === "issues" && on.labels !== undefined ? { labels: on.labels } : {}),
+    ...(on.query === undefined ? {} : { query: on.query }),
+  };
+  const source = workflowSource(
+    {
+      name: boardTriggerWorkflowName(id),
+      start: on.event,
+      trigger: `${on.event}.opened(${JSON.stringify(watched)})`,
+    },
+    id,
+    commandLine,
+  );
+  return `${keptWorkflowMark(boardTriggerWorkflowFile(id))}${source}`;
 }
 
 /** Copies the keys that are present in `patch` over `target`, or returns `target` when none differs. */
@@ -174,8 +364,7 @@ function patched<T extends object>(target: T, patch: Partial<T>): T {
   return next ?? target;
 }
 
-// A model selection is the one property that is an object, and a client sends a new object for the
-// same choice, so identity alone would report a change that is not one.
+// A client sends a new object for the same model or `on`, so identity alone would report a change.
 function sameValue(left: unknown, right: unknown): boolean {
   if (left === right) return true;
   if (typeof left !== "object" || typeof right !== "object" || left === null || right === null) {
@@ -213,14 +402,12 @@ function updateSubCanvas(
             ? box
             : { ...box, location },
         );
-  // A Hook of the Sub-canvas that has no project yet takes it, so a Sub-canvas that came from a
-  // file is watched for once its project is picked. A Hook with a project keeps its own: it is
-  // T3 Code's task that has one, and it can watch another repository than the Boxes work in.
+  // R32: a Trigger with a project keeps it, as it can watch another repository than the Boxes use.
   const steps =
     location === undefined
       ? board.steps
       : kept(board.steps, (step) =>
-          step.kind === "hook" && step.subCanvasId === id && step.location === null
+          step.kind === "trigger" && step.subCanvasId === id && step.location === null
             ? { ...step, location }
             : step,
         );
@@ -457,30 +644,38 @@ export function withHistoryOfBoxes(board: Board): Board {
 
 type RunOperation = Extract<
   BoardEditOperation,
-  { type: "step.run" | "subCanvas.run" | "hook.fire" }
+  { type: "step.run" | "subCanvas.run" | "trigger.fire" }
 >;
 
 /** What a run is of: one step, or a Sub-canvas. A run operation without its `runId`. */
 export type BoardRunTarget =
   | Pick<Extract<RunOperation, { type: "step.run" }>, "type" | "id">
   | Pick<Extract<RunOperation, { type: "subCanvas.run" }>, "type" | "id">
-  | Pick<Extract<RunOperation, { type: "hook.fire" }>, "type" | "id">;
+  | Pick<Extract<RunOperation, { type: "trigger.fire" }>, "type" | "id">;
 
-// R20: a run of a step starts at it. A run of a Sub-canvas starts at its steps that no Line from
-// another of its kind points to. R39: a Hook can stand outside the Sub-canvas it starts, so a
-// Line from a Hook does not make its step one that something else starts, and a Hook is not
-// where a run by hand starts: the owner's Run starts the steps, with or without their Hooks.
+// R20: a run of a step starts at it. A run of a Sub-canvas starts at its steps no Line points to. It
+// runs without its Triggers, so it starts where one of them would when nothing else does: once for
+// each loop, at the first step of it a Trigger leads to that no other such step leads to.
 function startsOfRun(board: Board, run: BoardRunTarget): ReadonlyArray<BoardStepId> {
   if (run.type !== "subCanvas.run") return boardStep(board, run.id) === undefined ? [] : [run.id];
-  const hooks = new Set(board.steps.filter(isBoardHook).map((hook) => hook.id));
-  return [...board.boxes, ...board.steps]
-    .filter(
-      (step) =>
-        step.subCanvasId === run.id &&
-        !hooks.has(step.id) &&
-        !board.lines.some((line) => line.to === step.id && !hooks.has(line.from)),
-    )
+  const triggers = new Set(board.steps.filter(isBoardTrigger).map((trigger) => trigger.id));
+  const ledBy = (id: BoardStepId, byTrigger: boolean) =>
+    board.lines.some((line) => line.to === id && triggers.has(line.from) === byTrigger);
+  const own = [...board.boxes, ...board.steps]
+    .filter((step) => step.subCanvasId === run.id && !triggers.has(step.id))
     .map((step) => step.id);
+  const unled = own.filter((id) => !ledBy(id, false));
+  const reached = reachedFrom(board, unled);
+  const led = own
+    .filter((id) => !reached.has(id) && ledBy(id, true))
+    .map((id) => ({ id, reaches: reachedFrom(board, [id]) }));
+  const firstOfLoop = led.filter((step, index) =>
+    led.every(
+      (other, at) =>
+        other === step || !other.reaches.has(step.id) || (step.reaches.has(other.id) && index < at),
+    ),
+  );
+  return [...unled, ...firstOfLoop.map((step) => step.id)];
 }
 
 /**
@@ -510,8 +705,8 @@ function entryOfRun(board: Board, run: RunOperation): BoardRun | undefined {
       };
 }
 
-/** One of the runs a start of a Hook makes: its thread group, and the Lines that are of it. */
-export interface BoardHookRun {
+/** One of the runs one start of a Trigger makes (`boardTriggerRuns`). */
+export interface BoardTriggerRun {
   readonly group: ThreadGroup;
   /** The Sub-canvas the run is of, or null for the steps of no Sub-canvas. */
   readonly subCanvasId: BoardSubCanvasId | null;
@@ -519,33 +714,32 @@ export interface BoardHookRun {
 }
 
 /**
- * R36, R38: the runs one start of a Hook makes. A Hook can stand outside what it starts (R39),
- * and one Hook can start several Sub-canvases, so each Sub-canvas its Lines lead into has a run
- * of its own, named by that Sub-canvas as every run is (R30). The steps of no Sub-canvas it
- * starts have one run, named by the Hook. Empty when the step is not a Hook or has no Line.
+ * R36, R38: the runs one start of a Trigger makes: one for each Sub-canvas its Lines lead into,
+ * named by it (R30), and one, named by the Trigger, for the steps of no Sub-canvas. A `runId`
+ * counts for one Trigger and one Sub-canvas. Empty when the step is no Trigger or has no Line.
  */
-export function boardHookRuns(
+export function boardTriggerRuns(
   board: Board,
   run: { readonly id: BoardStepId; readonly runId: string; readonly at?: string | undefined },
-): ReadonlyArray<BoardHookRun> {
-  const hook = boardStep(board, run.id);
-  if (!isBoardHook(hook)) return [];
+): ReadonlyArray<BoardTriggerRun> {
+  const trigger = boardStep(board, run.id);
+  if (!isBoardTrigger(trigger)) return [];
   const linesOf = new Map<BoardSubCanvasId | null, Array<BoardLine>>();
   for (const line of board.lines) {
-    if (line.from !== hook.id) continue;
+    if (line.from !== trigger.id) continue;
     const to = boardStep(board, line.to);
     if (to === undefined) continue;
-    const known = board.subCanvases.some((subCanvas) => subCanvas.id === to.subCanvasId);
-    const subCanvasId = known ? to.subCanvasId : null;
-    linesOf.set(subCanvasId, [...(linesOf.get(subCanvasId) ?? []), line]);
+    const subCanvasId =
+      board.subCanvases.find((subCanvas) => subCanvas.id === to.subCanvasId)?.id ?? null;
+    const lines = linesOf.get(subCanvasId);
+    if (lines === undefined) linesOf.set(subCanvasId, [line]);
+    else lines.push(line);
   }
-  return [...linesOf].map(([subCanvasId, lines], index) => ({
+  return [...linesOf].map(([subCanvasId, lines]) => ({
     group: boardRunGroup({
-      // The first run has the id any run of this `runId` has. The others put their number
-      // first, where the length T3 Code allows an id cannot cut it off.
-      runId: index === 0 ? run.runId : `${index + 1}-${run.runId}`,
+      runId: `${run.runId}-${canonicalJsonDigest([trigger.id, subCanvasId])}`,
       subCanvasName:
-        board.subCanvases.find((subCanvas) => subCanvas.id === subCanvasId)?.name ?? hook.name,
+        board.subCanvases.find((subCanvas) => subCanvas.id === subCanvasId)?.name ?? trigger.name,
       at: run.at,
     }),
     subCanvasId,
@@ -583,8 +777,7 @@ function withoutDelivery(board: Board, id: BoardDeliveryId): Board {
   return { ...board, deliveries: board.deliveries.filter((delivery) => delivery.id !== id) };
 }
 
-// One part of a run: what it sends, the steps it reaches, and the thread group and history entry
-// it has, if any. Every run is one part, but a Hook's, which is one for each Sub-canvas it starts.
+// A run is one part, but a Trigger's, which is one for each run it makes (`boardTriggerRuns`).
 interface RunPart {
   readonly sent: ReadonlyArray<BoardDelivery>;
   readonly from: ReadonlyArray<BoardStepId>;
@@ -592,12 +785,11 @@ interface RunPart {
   readonly entry: BoardRun | undefined;
 }
 
-// What a run sends (R20). A Start has no work of its own, so it sends along its Lines at once.
-// R36: so does a Hook, in one run for each Sub-canvas it starts.
+// R20, R36: a Start and a Trigger have no work of their own, so they send along their Lines at once.
 function partsOfRun(board: Board, run: RunOperation): ReadonlyArray<RunPart> {
   const cause = `run:${run.runId}`;
-  if (run.type !== "subCanvas.run" && isBoardHook(boardStep(board, run.id))) {
-    return boardHookRuns(board, run).map(({ group, subCanvasId, lines }) => ({
+  if (run.type !== "subCanvas.run" && isBoardTrigger(boardStep(board, run.id))) {
+    return boardTriggerRuns(board, run).map(({ group, subCanvasId, lines }) => ({
       sent: along(lines, cause, "", null, group),
       from: lines.map((line) => line.to),
       group,
@@ -623,32 +815,40 @@ function partsOfRun(board: Board, run: RunOperation): ReadonlyArray<RunPart> {
   return [{ sent, from, group, entry }];
 }
 
-// R20. A run that sends nothing, or whose deliveries are still on the Board, changes nothing, so
-// the same run asked twice is one run.
-// R33: a run of a Sub-canvas has its entry in that Sub-canvas's history from when it starts.
+// R20: the same run asked twice is one run. A part that sends nothing, whose deliveries are on the
+// Board or whose run is in the history is not started again. R33: a run of a Sub-canvas is there from
+// when it starts. One of steps of no Sub-canvas is there only once a Box it reached in a Sub-canvas
+// has a chat of it, so it is not started again while a Box is of it either.
 function run(board: Board, operation: RunOperation): Board {
-  const parts = partsOfRun(board, operation);
-  const sent = parts.flatMap((part) => part.sent);
   const onBoard = new Set(board.deliveries.map((delivery) => delivery.id));
-  if (sent.every((delivery) => onBoard.has(delivery.id))) return board;
+  const hasStarted = ({ sent, group, entry }: RunPart) =>
+    sent.every((delivery) => onBoard.has(delivery.id)) ||
+    (group !== undefined &&
+      (historyEntryIndex(board.runs, group, null) !== -1 ||
+        (entry === undefined && board.boxes.some((box) => box.run?.id === group.id))));
+  const parts = partsOfRun(board, operation).filter((part) => !hasStarted(part));
+  if (parts.length === 0) return board;
   let next = board;
   for (const part of parts) {
     const started = afresh(next, reachedFrom(next, part.from), part.group);
     const { entry } = part;
+    // A Box that lets go of a chat of this run's group has made the entry already (`withChatKept`).
     next =
       entry === undefined || historyEntryIndex(started.runs, entry.group, entry.subCanvasId) !== -1
         ? started
         : { ...started, runs: [...started.runs, entry] };
   }
-  return send(next, sent);
+  return send(
+    next,
+    parts.flatMap((part) => part.sent),
+  );
 }
 
 function addLine(board: Board, line: BoardLine, carry: boolean): Board {
   const from = boardStep(board, line.from);
   const to = boardStep(board, line.to);
   if (from === undefined || to === undefined || line.from === line.to) return board;
-  // The design: no Line points to a Start, and two steps are joined once in each direction.
-  // R39: nor to a Hook, which is started only by what it waits for.
+  // The design: no Line points to a Start or a Trigger, and two steps are joined once each way.
   if (beginsFlow(to)) return board;
   const leaving = board.lines.filter((existing) => existing.from === line.from);
   if (board.lines.some((existing) => existing.id === line.id)) return board;
@@ -750,14 +950,17 @@ export function applyBoardOperation(board: Board, operation: BoardOperation): Bo
       return runs === removed.runs ? removed : { ...removed, runs };
     }
     case "box.claimStart": {
-      const { type: _type, id, threadId, ...content } = operation;
-      return chatIsAnotherBox(board, threadId, id)
-        ? board
-        : updateBox(board, id, (box) =>
-            boxContentIsSet(box) || patched(box, content) !== box
-              ? box
-              : { ...box, startingThreadId: threadId },
-          );
+      const { type: _type, id, threadId, delivery, ...content } = operation;
+      const claimed = board.deliveries.find((held) => held.id === delivery && held.to === id);
+      // R26: a start for an OUTPUT that a newer run dropped would give that run's Box an older chat.
+      if (delivery !== undefined && claimed === undefined) return board;
+      if (chatIsAnotherBox(board, threadId, id)) return board;
+      return updateBox(board, id, (box) => {
+        if (boxContentIsSet(box) || patched(box, content) !== box) return box;
+        // R30: the chat is of the run whose OUTPUT starts it, not of one that reached the Box since.
+        const run = claimed?.run ?? box.run;
+        return { ...box, ...(run === undefined ? {} : { run }), startingThreadId: threadId };
+      });
     }
     case "box.releaseStart": {
       const released = updateBox(board, operation.id, (box) => {
@@ -806,23 +1009,11 @@ export function applyBoardOperation(board: Board, operation: BoardOperation): Bo
         return board;
       }
       // R11, R12: a Check's answer or a Human approval is only ever one T3 Code produced.
+      // R32: as a Box does, a Trigger with no project takes the one of its Sub-canvas.
       const fresh: BoardStep =
-        step.kind === "humanApproval"
-          ? unasked(step)
-          : step.kind === "check"
-            ? {
-                kind: step.kind,
-                id: step.id,
-                x: step.x,
-                y: step.y,
-                subCanvasId: step.subCanvasId,
-                question: step.question,
-                model: step.model,
-              }
-            : step.kind === "hook" && step.location === null
-              ? // R32: as a Box does, a Hook added with no location takes the project of its Sub-canvas.
-                { ...step, location: subCanvasProject(board, step.subCanvasId) }
-              : step;
+        step.kind === "trigger" && step.location === null
+          ? { ...step, location: subCanvasProject(board, step.subCanvasId) }
+          : unanswered(step);
       return { ...board, steps: [...board.steps, fresh] };
     }
     case "step.update": {
@@ -834,8 +1025,7 @@ export function applyBoardOperation(board: Board, operation: BoardOperation): Bo
         model,
         text,
         name,
-        trigger,
-        gateScript,
+        on,
         location,
         paused,
         ...place
@@ -851,18 +1041,14 @@ export function applyBoardOperation(board: Board, operation: BoardOperation): Bo
         if (step.kind === "humanApproval") {
           return patched(step, { ...place, ...(text === undefined ? {} : { text }) });
         }
-        if (step.kind !== "hook") return patched(step, place);
-        const changed = patched(step, {
+        if (step.kind !== "trigger") return patched(step, place);
+        return patched(step, {
           ...place,
           ...(name === undefined ? {} : { name }),
-          ...(trigger === undefined ? {} : { trigger }),
-          ...(gateScript == null ? {} : { gateScript }),
+          ...(on === undefined ? {} : { on }),
           ...(location === undefined ? {} : { location }),
           ...(paused === undefined ? {} : { paused }),
         });
-        if (gateScript !== null || changed.gateScript === undefined) return changed;
-        const { gateScript: _gateScript, ...withoutGate } = changed;
-        return withoutGate;
       });
     }
     case "step.remove":
@@ -871,10 +1057,9 @@ export function applyBoardOperation(board: Board, operation: BoardOperation): Bo
         : board;
     case "step.run":
       return run(board, operation);
-    case "hook.fire": {
-      // R36: only a Hook is started this way, and a paused one starts nothing.
-      const hook = boardStep(board, operation.id);
-      return isBoardHook(hook) && !hook.paused ? run(board, operation) : board;
+    case "trigger.fire": {
+      const trigger = boardStep(board, operation.id);
+      return isBoardTrigger(trigger) && !trigger.paused ? run(board, operation) : board;
     }
     case "line.add":
       return addLine(board, operation.line, operation.carry === true);
@@ -996,9 +1181,9 @@ export function applyBoardOperations(
 }
 
 /**
- * R14: a Sub-canvas as a file: its Boxes, Checks, Human approvals, Starts, Hooks and the Lines
- * between them. No chat, OUTPUT, answer or location goes into it. Null when the Board has no such
- * Sub-canvas.
+ * R14: a Sub-canvas as a file: its Boxes, Checks, Human approvals, Starts, Triggers and the Lines
+ * between them. No chat, OUTPUT, answer or location goes into it, nor whether a Trigger is paused.
+ * Null when the Board has no such Sub-canvas.
  */
 export function exportSubCanvas(board: Board, id: BoardSubCanvasId): BoardSubCanvasFile | null {
   const subCanvas = board.subCanvases.find((candidate) => candidate.id === id);
@@ -1028,15 +1213,8 @@ export function exportSubCanvas(board: Board, id: BoardSubCanvasId): BoardSubCan
         ? { kind: step.kind, ...place(step), question: step.question, model: step.model }
         : step.kind === "humanApproval"
           ? { kind: step.kind, ...place(step), text: step.text }
-          : step.kind === "hook"
-            ? {
-                kind: step.kind,
-                ...place(step),
-                name: step.name,
-                trigger: step.trigger,
-                ...(step.gateScript === undefined ? {} : { gateScript: step.gateScript }),
-                paused: step.paused,
-              }
+          : step.kind === "trigger"
+            ? { kind: step.kind, ...place(step), name: step.name, on: step.on }
             : { kind: step.kind, ...place(step) },
     ),
     lines: board.lines.filter((line) => inside.has(line.from) && inside.has(line.to)),
@@ -1092,10 +1270,10 @@ function canBeImported(file: BoardSubCanvasFile): boolean {
 }
 
 /**
- * R14: the operations that put a Sub-canvas file on the Board as a new Sub-canvas at `at`. With a
- * `location` the Sub-canvas and its Boxes are there; with null they have none, and the project is
- * picked in the Sub-canvas's header (R32). Every id is made anew with `newId`, so the same file
- * can be imported many times, and nothing in the result has run.
+ * R14: the operations that put a Sub-canvas file on the Board as a new Sub-canvas at `at`, in the
+ * project `location`, or in none until one is picked in its header (R32). Every id is made anew
+ * with `newId`, so a file can be imported many times. Nothing in the result has run, and its
+ * Triggers are paused: a file can hold a shell command (`gateScript`) its reader has not seen.
  */
 export function importSubCanvasOperations(
   file: BoardSubCanvasFile,
@@ -1151,15 +1329,14 @@ export function importSubCanvasOperations(
           ? { kind: step.kind, ...place(step), question: step.question, model: step.model }
           : step.kind === "humanApproval"
             ? { kind: step.kind, ...place(step), text: step.text, approved: false }
-            : step.kind === "hook"
+            : step.kind === "trigger"
               ? {
                   kind: step.kind,
                   ...place(step),
                   name: step.name,
-                  trigger: step.trigger,
-                  ...(step.gateScript === undefined ? {} : { gateScript: step.gateScript }),
+                  on: step.on,
                   location,
-                  paused: step.paused,
+                  paused: true,
                 }
               : { kind: step.kind, ...place(step) },
     })),

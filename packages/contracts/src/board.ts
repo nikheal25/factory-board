@@ -14,18 +14,22 @@ import { OrchestrationV2ProviderTurnTokenUsage, ThreadGroup } from "./orchestrat
 import { ProjectIconColor } from "./project.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
 import { ThreadTokenUsageSnapshot } from "./providerRuntime.ts";
-import { ScheduledTaskUpsertSchedule } from "./scheduledTask.ts";
+import {
+  MAX_WEBHOOK_FILTERS,
+  ScheduledTaskUpsertSchedule,
+  ScheduledTaskUpsertWebhookFilter,
+} from "./scheduledTask.ts";
 
 // Wire types of the Factory Board (docs/factory-board/spec.md). The terms Board, Sub-canvas, Box,
-// Hook, Location and Model are the ones in spec.md section 2.
+// Trigger, Location and Model are the ones in spec.md section 2.
 
 /** Identifies one Sub-canvas. The client that adds the Sub-canvas makes the id. */
 export const BoardSubCanvasId = TrimmedNonEmptyString.pipe(Schema.brand("BoardSubCanvasId"));
 export type BoardSubCanvasId = typeof BoardSubCanvasId.Type;
 
 /**
- * Identifies one step: a Box, a Check, a Human approval, a Start or a Hook. Whoever adds the step
- * makes the id. No two steps share an id, whatever their kinds, so a Line can name either end by id.
+ * Identifies one step: a Box, a Check, a Human approval, a Start or a Trigger. Whoever adds the
+ * step makes the id. No two steps share one, whatever their kinds, so a Line can name either end.
  */
 export const BoardStepId = TrimmedNonEmptyString.pipe(Schema.brand("BoardStepId"));
 export type BoardStepId = typeof BoardStepId.Type;
@@ -154,66 +158,82 @@ export const BoardStart = Schema.Struct({
 });
 export type BoardStart = typeof BoardStart.Type;
 
-// R1: what a Hook waits for is one of T3 Code's own schedules of a scheduled task
-// (./scheduledTask.ts), as they are: every so many minutes, at a time on chosen days, once, or a
-// webhook request with its filters. T3 Code lists them in this order.
-const [EverySoOften, AtATime, Once, WebhookRequest] = ScheduledTaskUpsertSchedule.members;
+// R1: the schedules of T3 Code's own scheduled task, in the order ./scheduledTask.ts lists them.
+const [IntervalSchedule, FixedTimeSchedule, OnceSchedule, WebhookSchedule] =
+  ScheduledTaskUpsertSchedule.members;
+
+/** R46: the types of Trigger. T3 Code watches for all but `custom`, which a person writes (R47). */
+export const BoardTriggerType = Schema.Literals(["webhook", "schedule", "workflow", "custom"]);
+export type BoardTriggerType = typeof BoardTriggerType.Type;
+
+const [WebhookType, ScheduleType, WorkflowType, CustomType] = BoardTriggerType.members;
 
 /**
- * R37: what the owner is shown to copy for a Hook people write themselves: a bash command, a
- * crontab line, or a T3 Code workflow file for a new pull request, a new issue or of their own.
+ * What a `workflow` Trigger waits for: T3 Code's `pullRequests.opened` or `issues.opened`
+ * (apps/server/src/workflows/triggers.ts).
  */
-export const BoardHookCode = Schema.Literals([
-  "bash",
-  "cron",
-  "pullRequests",
-  "issues",
-  "workflow",
-]);
-export type BoardHookCode = typeof BoardHookCode.Type;
+export const BoardTriggerWorkflowEvent = Schema.Literals(["pullRequests", "issues"]);
+export type BoardTriggerWorkflowEvent = typeof BoardTriggerWorkflowEvent.Type;
+
+const [PullRequestsOpened, IssuesOpened] = BoardTriggerWorkflowEvent.members;
 
 /**
- * R36, R37: what a Hook waits for. `command` is for what people write themselves: nothing is
- * watched, and their program sends `hook.fire`; `code` only says what to show them to copy. The
- * others are T3 Code's schedules. A webhook's signature check is left out, because its secret
- * would be stored on the Board: the token in the webhook's URL is what T3 Code checks.
+ * R36, R46: what a Trigger waits for, by its type. It is replaced whole: a field that is left out
+ * is not set, also one that a save of T3 Code's own scheduled task would keep (`filters`).
  */
-export const BoardHookTrigger = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("command"), code: Schema.optionalKey(BoardHookCode) }),
-  EverySoOften,
-  AtATime,
-  Once,
+export const BoardTriggerOn = Schema.Union([
+  // Without `signature`: its secret would be stored on the Board.
   Schema.Struct({
-    type: WebhookRequest.fields.type,
-    maxDeliveryAgeMinutes: WebhookRequest.fields.maxDeliveryAgeMinutes,
-    dedupe: WebhookRequest.fields.dedupe,
-    filters: WebhookRequest.fields.filters,
+    type: WebhookType,
+    maxDeliveryAgeMinutes: WebhookSchedule.fields.maxDeliveryAgeMinutes,
+    dedupe: WebhookSchedule.fields.dedupe,
+    filters: Schema.optional(
+      Schema.Array(ScheduledTaskUpsertWebhookFilter)
+        .check(Schema.isMaxLength(MAX_WEBHOOK_FILTERS))
+        .annotate({ description: "All must match. Omitted: every request starts the steps." }),
+    ),
   }),
+  Schema.Struct({
+    type: ScheduleType,
+    schedule: Schema.Union([IntervalSchedule, FixedTimeSchedule, OnceSchedule]),
+    gateScript: Schema.optionalKey(TrimmedNonEmptyString),
+  }),
+  Schema.Struct({
+    type: WorkflowType,
+    event: PullRequestsOpened,
+    query: Schema.optionalKey(TrimmedNonEmptyString),
+  }),
+  // T3 Code filters issues by label, and not pull requests: labels sent for those are not kept.
+  Schema.Struct({
+    type: WorkflowType,
+    event: IssuesOpened,
+    labels: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+    query: Schema.optionalKey(TrimmedNonEmptyString),
+  }),
+  Schema.Struct({ type: CustomType }),
 ]);
-export type BoardHookTrigger = typeof BoardHookTrigger.Type;
+export type BoardTriggerOn = typeof BoardTriggerOn.Type;
 
 /**
- * R39: the step that starts what its Lines lead to by itself. No Line points to it. `location` is
- * its T3 Code project: a trigger other than `command` is watched for only once it has one, and
- * `gateScript`, T3 Code's own, is a shell command run there before each timed run, which starts
- * only when it exits with 0. A paused Hook starts nothing by itself.
+ * R39: the step that starts what its Lines lead to by itself. No Line points to it. T3 Code watches
+ * for what it waits for only once it has a `location`, its T3 Code project. A paused Trigger starts
+ * nothing by itself.
  */
-export const BoardHook = Schema.Struct({
-  kind: Schema.Literal("hook"),
+export const BoardTrigger = Schema.Struct({
+  kind: Schema.Literal("trigger"),
   id: BoardStepId,
   x: Schema.Finite,
   y: Schema.Finite,
   subCanvasId: SubCanvasMembership,
   name: TrimmedNonEmptyString,
-  trigger: BoardHookTrigger,
-  gateScript: Schema.optionalKey(TrimmedNonEmptyString),
+  on: BoardTriggerOn,
   location: Schema.NullOr(ProjectId),
   paused: Schema.Boolean,
 });
-export type BoardHook = typeof BoardHook.Type;
+export type BoardTrigger = typeof BoardTrigger.Type;
 
 /** A step that is not a Box: it has no chat. */
-export const BoardStep = Schema.Union([BoardCheck, BoardHumanApproval, BoardStart, BoardHook]);
+export const BoardStep = Schema.Union([BoardCheck, BoardHumanApproval, BoardStart, BoardTrigger]);
 export type BoardStep = typeof BoardStep.Type;
 
 /**
@@ -319,15 +339,16 @@ export const BoardEditOperation = Schema.Union([
     prompt: Schema.String,
     location: ProjectId,
     model: ModelSelection,
+    // R26: the OUTPUT on its way to this Box that the start is for. Refused once a newer run dropped it.
+    delivery: Schema.optionalKey(BoardDeliveryId),
   }),
   // Takes back a start that made no chat, so the Box can be edited and started afresh. The server
   // sets the Box's chat instead when T3 Code does have the thread.
   Schema.Struct({ type: Schema.Literal("box.releaseStart"), id: BoardBoxId, threadId: ThreadId }),
-  // Gives a Box its chat: the thread its start asked for, or any thread when no start was asked.
+  // Gives a Box its chat: the thread its start asked for. Any other thread is refused.
   Schema.Struct({ type: Schema.Literal("box.setThread"), id: BoardBoxId, threadId: ThreadId }),
   Schema.Struct({ type: Schema.Literal("step.add"), step: BoardStep }),
-  // `question` and `model` change a Check, `text` a Human approval, and `name`, `trigger`,
-  // `gateScript` (null takes it away), `location` and `paused` a Hook; a step ignores the others.
+  // A step takes the fields its own kind has and ignores the others. `on` is replaced whole.
   Schema.Struct({
     type: Schema.Literal("step.update"),
     id: BoardStepId,
@@ -338,8 +359,7 @@ export const BoardEditOperation = Schema.Union([
     model: Schema.optionalKey(Schema.NullOr(ModelSelection)),
     text: Schema.optionalKey(Schema.String),
     name: Schema.optionalKey(TrimmedNonEmptyString),
-    trigger: Schema.optionalKey(BoardHookTrigger),
-    gateScript: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+    on: Schema.optionalKey(BoardTriggerOn),
     location: Schema.optionalKey(Schema.NullOr(ProjectId)),
     paused: Schema.optionalKey(Schema.Boolean),
   }),
@@ -352,8 +372,7 @@ export const BoardEditOperation = Schema.Union([
     carry: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({ type: Schema.Literal("line.remove"), id: BoardLineId }),
-  // Runs one step: a Box starts a new chat; a Start or a Hook sends along its Lines. Every step the
-  // run reaches along Lines starts afresh. `runId` is made by whoever asks and names what it sends.
+  // R20, R26: every step the run reaches starts afresh. `runId` is made by whoever asks.
   // `at` is the server's: when the run started, in the words the run is named with (R30).
   Schema.Struct({
     type: Schema.Literal("step.run"),
@@ -361,19 +380,17 @@ export const BoardEditOperation = Schema.Union([
     runId: TrimmedNonEmptyString,
     at: Schema.optionalKey(Schema.String),
   }),
-  // R20: runs a Sub-canvas by running each of its steps that no Line points to.
+  // R20: runs a Sub-canvas from each of its steps no Line points to. A Trigger's Line does not
+  // count, so the run starts what the Trigger would.
   Schema.Struct({
     type: Schema.Literal("subCanvas.run"),
     id: BoardSubCanvasId,
     runId: TrimmedNonEmptyString,
     at: Schema.optionalKey(Schema.String),
   }),
-  // R36, R37: what the Hook waits for has happened, so it sends along its Lines. A paused Hook
-  // sends nothing. T3 Code's scheduler asks this for a Hook it watches for, and a program people
-  // wrote asks it for a `command` Hook. R41: `body` is the event, any JSON, which a Box of the run
-  // names as `${hook.body.…}`. The server keeps it and does not send it on to subscribers.
+  // R36: a paused Trigger sends nothing. R41: `body` is the event, which no subscriber is sent.
   Schema.Struct({
-    type: Schema.Literal("hook.fire"),
+    type: Schema.Literal("trigger.fire"),
     id: BoardStepId,
     runId: TrimmedNonEmptyString,
     at: Schema.optionalKey(Schema.String),
@@ -439,12 +456,12 @@ export const BoardCommandLineInput = Schema.Struct({});
 export type BoardCommandLineInput = typeof BoardCommandLineInput.Type;
 
 /**
- * R37: what a program people write needs to reach this Board from the server's machine. `apply`
- * is the command that applies operations, word by word: the operations go after it as one more
- * word, a JSON list. `workflowsDir` is the folder T3 Code reads workflow files from.
+ * R37: how a program a person writes reaches this Board from the server's machine. `apply` is the
+ * command, word by word, the program first; the operations go after it as one more word, a JSON
+ * list. `workflowsDir` is the folder T3 Code reads workflow files from.
  */
 export const BoardCommandLine = Schema.Struct({
-  apply: Schema.Array(Schema.String),
+  apply: Schema.NonEmptyArray(Schema.String),
   workflowsDir: Schema.String,
 });
 export type BoardCommandLine = typeof BoardCommandLine.Type;
@@ -531,9 +548,9 @@ export type BoardAddChatsResult = typeof BoardAddChatsResult.Type;
 
 /**
  * R14: a Sub-canvas as a file the owner can keep and share. It holds what is needed to recreate
- * the Sub-canvas and nothing of a run: no chat, no OUTPUT, no answer and no location, which the
- * owner picks in its header once it is imported. Positions are measured from the Sub-canvas's
- * top left corner.
+ * the Sub-canvas and nothing of a run: no chat, no OUTPUT, no answer, no location (picked in its
+ * header once imported) and not whether a Trigger is paused (an imported one is). Positions are
+ * measured from the Sub-canvas's top left corner.
  */
 export const BoardSubCanvasFile = Schema.Struct({
   factoryBoardSubCanvas: Schema.Literal(1),
@@ -575,14 +592,12 @@ export const BoardSubCanvasFile = Schema.Struct({
         y: Schema.Finite,
       }),
       Schema.Struct({
-        kind: Schema.Literal("hook"),
+        kind: Schema.Literal("trigger"),
         id: BoardStepId,
         x: Schema.Finite,
         y: Schema.Finite,
         name: TrimmedNonEmptyString,
-        trigger: BoardHookTrigger,
-        gateScript: Schema.optionalKey(TrimmedNonEmptyString),
-        paused: Schema.Boolean,
+        on: BoardTriggerOn,
       }),
     ]),
   ),

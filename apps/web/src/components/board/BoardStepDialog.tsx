@@ -1,11 +1,10 @@
-import type { BoardPoint } from "@t3tools/client-runtime/board/canvas";
+import type { NewStepPlace } from "@t3tools/client-runtime/board/canvas";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   type BoardCheck,
   type BoardEditOperation,
   type BoardHumanApproval,
   BoardStepId,
-  type BoardSubCanvasId,
 } from "@t3tools/contracts/board";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { T, useGT } from "gt-react";
@@ -26,20 +25,15 @@ import { Label } from "../ui/label";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { BoardModelField, useBoardModel } from "./BoardModelField";
-import { useApplyBoard } from "./useBoard";
+import { readServerBoard, useApplyBoard } from "./useBoard";
 
-/**
- * What the step dialog was opened for: a new Check or Human approval at a point of the Board,
- * part of a Sub-canvas or of none, or one to edit. `before` are operations sent with the new
- * step, ahead of it.
- */
+/** What the step dialog was opened for: a new Check or Human approval, or one to edit. */
 export type BoardStepDialogRequest =
   | {
       readonly mode: "add";
       readonly kind: "check" | "humanApproval";
-      readonly at: BoardPoint;
-      readonly subCanvasId: BoardSubCanvasId | null;
-      readonly before: ReadonlyArray<BoardEditOperation>;
+      /** Read when the step is saved: the Board can change while it is written. */
+      readonly place: () => NewStepPlace;
     }
   | { readonly mode: "edit"; readonly step: BoardCheck | BoardHumanApproval };
 
@@ -80,50 +74,53 @@ export function BoardStepDialog(props: {
   // As the design saves it: a step that is left with no words gets the design's own.
   const written = text.trim() !== "" ? text : kind === "check" ? gt`Yes or no?` : gt`Approve`;
 
+  const operations = (): ReadonlyArray<BoardEditOperation> => {
+    if (request.mode === "add") {
+      const { at, subCanvasId, before } = request.place();
+      const placed = { id: BoardStepId.make(randomUUID()), ...at, subCanvasId };
+      return [
+        ...before,
+        {
+          type: "step.add",
+          step:
+            kind === "check"
+              ? { kind, ...placed, question: written, model: selection }
+              : { kind, ...placed, text: written, approved: false },
+        },
+      ];
+    }
+    // Only what was changed is sent, so a change another client made meanwhile is kept.
+    const changes = {
+      ...(written === openedText
+        ? {}
+        : kind === "check"
+          ? { question: written }
+          : { text: written }),
+      ...(kind !== "check" || sameModel(selection, openedModel) ? {} : { model: selection }),
+    };
+    return Object.keys(changes).length === 0
+      ? []
+      : [{ type: "step.update", id: request.step.id, ...changes }];
+  };
+
   const save = async () => {
-    const place =
-      request.mode === "add"
-        ? {
-            id: BoardStepId.make(randomUUID()),
-            ...request.at,
-            subCanvasId: request.subCanvasId,
-          }
-        : null;
-    const operations: ReadonlyArray<BoardEditOperation> =
-      place !== null && request.mode === "add"
-        ? [
-            ...request.before,
-            {
-              type: "step.add",
-              step:
-                kind === "check"
-                  ? { kind, ...place, question: written, model: selection }
-                  : { kind, ...place, text: written, approved: false },
-            },
-          ]
-        : opened === null
-          ? []
-          : [
-              {
-                type: "step.update",
-                id: opened.id,
-                // Only what was changed is sent, so a change another client made meanwhile is kept.
-                ...(written === openedText
-                  ? {}
-                  : kind === "check"
-                    ? { question: written }
-                    : { text: written }),
-                ...(kind !== "check" || sameModel(selection, openedModel)
-                  ? {}
-                  : { model: selection }),
-              },
-            ];
+    const changed = operations();
+    if (changed.length === 0) return onClose();
     setSaving(true);
-    const applied = await apply(operations);
+    const applied = await apply(changed);
     setSaving(false);
     // What was typed stays open until the Board holds it, so a refused change loses no text.
     if (applied === null) return;
-    if (applied.at(-1) !== true && request.mode === "edit") {
+    if (opened === null && applied.at(-1) !== true) {
+      toastManager.add({
+        type: "error",
+        title: gt`The step was not added`,
+        description: gt`Its sub-canvas was removed on another client. Try again.`,
+      });
+      return;
+    }
+    const board = readServerBoard(environmentId);
+    if (opened !== null && board !== null && !board.steps.some((step) => step.id === opened.id)) {
       toastManager.add({
         type: "error",
         title: gt`The step was not changed`,

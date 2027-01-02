@@ -56,7 +56,6 @@ import * as RemoteOpenTargets from "../src/environment/RemoteOpenTargets.ts";
 import * as ServerEnvironment from "../src/environment/ServerEnvironment.ts";
 import * as EnvironmentTheme from "../src/environmentTheme.ts";
 import * as BoardChatReader from "../src/board/BoardChatReader.ts";
-import * as BoardHookEvents from "../src/board/BoardHookEvents.ts";
 import * as BoardService from "../src/board/BoardService.ts";
 import * as HomeWidgets from "../src/homeWidgets.ts";
 import * as GitWorkflowService from "../src/git/GitWorkflowService.ts";
@@ -775,10 +774,7 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
 
   return Layer.mergeAll(
     ThreadLaunchService.layer,
-    BoardService.layer.pipe(
-      Layer.provide(BoardChatReader.layer),
-      Layer.provide(BoardHookEvents.layer),
-    ),
+    BoardService.layer.pipe(Layer.provide(BoardChatReader.layer)),
     layerThreadWorktreeRestore,
     VcsStatusBroadcaster.layer.pipe(
       Layer.provide(

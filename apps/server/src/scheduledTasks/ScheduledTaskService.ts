@@ -77,7 +77,7 @@ import {
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
-import { BoardHookRuns } from "../board/BoardHookRuns.ts";
+import * as BoardTriggerRuns from "../board/BoardTriggerRuns.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -131,7 +131,7 @@ const isScheduledTaskError = Schema.is(ScheduledTaskError);
 const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
 const isThreadLaunchError = Schema.is(ThreadLaunchService.ThreadLaunchError);
 const isOrchestratorThreadMovedError = Schema.is(OrchestratorThreadMovedError);
-const PROMPT_TOO_LONG = "The filled-in prompt is too long.";
+export const PROMPT_TOO_LONG = "The filled-in prompt is too long.";
 const GATE_TIMEOUT = "60 seconds";
 const WEBHOOK_DELIVERY_RETENTION = 50;
 const WEBHOOK_DEDUPE_DELIVERY_RETENTION = 20;
@@ -351,7 +351,10 @@ export class ScheduledTaskService extends Context.Service<
       readonly threadIds: ReadonlyArray<ThreadId>;
       readonly projectId: ProjectId;
     }) => Effect.Effect<void, ScheduledTaskError>;
-    /** The dispatched thread, or null if dispatch failed; leaves the task's binding unchanged. */
+    /**
+     * The dispatched thread, or null if dispatch failed or the task is a Factory Board Trigger's;
+     * leaves the task's binding unchanged.
+     */
     readonly runNow: (
       input: ScheduledTaskRunNowInput,
     ) => Effect.Effect<
@@ -600,7 +603,7 @@ export const layer = Layer.effect(
     const secretRequests = yield* SecretRequests.SecretRequests;
     const scheduler = yield* Scheduler.Scheduler;
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
-    const boardHookRuns = yield* BoardHookRuns;
+    const boardTriggerRuns = yield* BoardTriggerRuns.BoardTriggerRuns;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
     // Scratch, and a plain folder holding no repository, cannot hold a worktree; a plain
@@ -1889,59 +1892,58 @@ export const layer = Layer.effect(
               }),
             );
 
-        // Factory Board (R40): a Hook's task starts the Hook's steps and no chat of its own.
-        const hookStart = boardHookRuns.start(active, {
+        // Capture defects and interrupts too so dispatch failures still reach markCompleted.
+        const dispatchChat =
+          boundThreadId === null
+            ? Effect.exit(
+                resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
+                  Effect.flatMap((workspaceStrategy) =>
+                    threadLaunch.launch({
+                      commandId,
+                      projectId: active.projectId,
+                      title: active.title,
+                      titleRenamed: true,
+                      modelSelection: active.modelSelection,
+                      runtimeMode: active.runtimeMode,
+                      interactionMode: active.interactionMode,
+                      workspaceStrategy,
+                      initialMessage: {
+                        messageId,
+                        scheduledTaskId: active.id,
+                        text: prompt,
+                        attachments: [],
+                      },
+                      createdBy: active.createdBy,
+                      creationSource: active.creationSource,
+                    }),
+                  ),
+                  Effect.map((launched) => launched.threadId),
+                  Effect.tap((threadId) =>
+                    threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
+                  ),
+                  Effect.map((threadId) => ({ threadId, queued: false })),
+                ),
+              )
+            : Effect.exit(
+                // The stored selection only seeds fresh threads. A bound run
+                // follows the thread's current provider, so it passes none.
+                sendBound(boundThreadId, active.projectId, 2).pipe(
+                  Effect.map((sent) => ({
+                    threadId: boundThreadId,
+                    queued: sent.delivery === "queued",
+                  })),
+                ),
+              );
+        // Factory Board (R40): a Trigger's task starts the Trigger's steps and no chat of its own.
+        const triggerStart = boardTriggerRuns.start(active, {
           key: fireKey,
+          slot: slot ?? null,
           request: webhook?.request ?? null,
           byHand: trigger === "manual",
         });
-        // Capture defects and interrupts too so dispatch failures still reach markCompleted.
-        const dispatch: Exit.Exit<
-          { readonly threadId: ThreadId | null; readonly queued: boolean },
-          unknown
-        > =
-          hookStart !== null
-            ? yield* Effect.exit(Effect.as(hookStart, { threadId: null, queued: false }))
-            : boundThreadId === null
-              ? yield* Effect.exit(
-                  resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
-                    Effect.flatMap((workspaceStrategy) =>
-                      threadLaunch.launch({
-                        commandId,
-                        projectId: active.projectId,
-                        title: active.title,
-                        titleRenamed: true,
-                        modelSelection: active.modelSelection,
-                        runtimeMode: active.runtimeMode,
-                        interactionMode: active.interactionMode,
-                        workspaceStrategy,
-                        initialMessage: {
-                          messageId,
-                          scheduledTaskId: active.id,
-                          text: prompt,
-                          attachments: [],
-                        },
-                        createdBy: active.createdBy,
-                        creationSource: active.creationSource,
-                      }),
-                    ),
-                    Effect.map((launched) => launched.threadId),
-                    Effect.tap((threadId) =>
-                      threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
-                    ),
-                    Effect.map((threadId) => ({ threadId, queued: false })),
-                  ),
-                )
-              : yield* Effect.exit(
-                  // The stored selection only seeds fresh threads. A bound run
-                  // follows the thread's current provider, so it passes none.
-                  sendBound(boundThreadId, active.projectId, 2).pipe(
-                    Effect.map((sent) => ({
-                      threadId: boundThreadId,
-                      queued: sent.delivery === "queued",
-                    })),
-                  ),
-                );
+        const dispatch = yield* triggerStart === null
+          ? dispatchChat
+          : Effect.exit(Effect.as(triggerStart, { threadId: null, queued: false }));
 
         // A lost reply can hide a committed command. Check on the writer so a reader
         // failure cannot strand an immediate delivery's replay key without a retry window.

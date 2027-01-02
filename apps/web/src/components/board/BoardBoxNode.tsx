@@ -46,7 +46,7 @@ import { resolveThreadLastVisitedAt, resolveThreadStatusPill } from "../Sidebar.
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { BoardStepHandle } from "./BoardStepHandle";
+import { BoardStepControls, BoardStepHandle } from "./BoardStepHandle";
 import { stepMoveGesture, useBoardStore } from "./boardStore";
 import { useRemoveBox, useStartBox } from "./useBoardChats";
 import { BOARD_CONTROL_PROPS } from "./useBoardPointerDrag";
@@ -283,6 +283,7 @@ export const BoardBoxNode = memo(function BoardBoxNode(props: {
       <SharedTooltipTrigger
         label={failed.failed}
         render={<span className="text-destructive-foreground" />}
+        side="bottom"
       >
         {failed.failed}
       </SharedTooltipTrigger>
@@ -315,7 +316,7 @@ export const BoardBoxNode = memo(function BoardBoxNode(props: {
     <article
       aria-label={gt`Box: ${{ name }}`}
       className={cn(
-        "group/step absolute flex touch-none rounded-xl border bg-card text-card-foreground shadow-sm outline-none select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+        "group/step absolute flex touch-none rounded-xl border bg-card text-card-foreground shadow-sm outline-none select-none focus-within:z-10 hover:z-10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
         chatRef === null ? "border-dashed border-muted-foreground/60" : "border-border",
         working && "border-primary/60",
         failed !== undefined && "border-destructive/60",
@@ -369,7 +370,7 @@ export const BoardBoxNode = memo(function BoardBoxNode(props: {
         {canEdit ? (
           // As in the design, the controls lie over the row while they show, so the model's name
           // has the whole row the rest of the time.
-          <div className="absolute top-1 right-1 flex items-center rounded-md bg-card opacity-0 group-focus-within/step:opacity-100 group-hover/step:opacity-100">
+          <BoardStepControls className="inset-x-1 top-1 w-auto justify-end" id={box.id} what="box">
             {chatRef === null ? (
               <SharedTooltipTrigger
                 label={gt`Start`}
@@ -435,7 +436,7 @@ export const BoardBoxNode = memo(function BoardBoxNode(props: {
                 </Button>
               }
             />
-          </div>
+          </BoardStepControls>
         ) : null}
         <button
           aria-label={
@@ -456,7 +457,7 @@ export const BoardBoxNode = memo(function BoardBoxNode(props: {
         >
           <span
             className={cn(
-              "line-clamp-2 text-sm leading-snug font-semibold",
+              "line-clamp-2 text-sm leading-snug font-semibold break-words",
               title === "" && "font-normal text-muted-foreground",
             )}
             dir={textDirection(title)}
@@ -465,7 +466,7 @@ export const BoardBoxNode = memo(function BoardBoxNode(props: {
           </span>
           {rest === "" ? null : (
             <span
-              className="line-clamp-2 text-xs leading-snug text-muted-foreground"
+              className="line-clamp-2 text-xs leading-snug break-words text-muted-foreground"
               dir={textDirection(rest)}
             >
               {rest.replace(/\s+/g, " ")}

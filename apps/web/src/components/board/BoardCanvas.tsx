@@ -8,10 +8,10 @@ import {
   centredViewport,
   fitViewport,
   freeArea,
-  freePlaceInSubCanvas,
-  growSubCanvasOperations,
-  freePosition,
   NEW_SUB_CANVAS_SIZE,
+  type NewStepKind,
+  newStepPlace,
+  type NewStepPlace,
   panToShow,
   panViewport,
   positionCentredOn,
@@ -19,29 +19,28 @@ import {
   stepArea,
   stepSizeOfKind,
   subCanvasAt,
+  viewportShowingNewStep,
   wheelViewport,
   zoomViewport,
 } from "@t3tools/client-runtime/board/canvas";
 import { editBoxRequest } from "@t3tools/client-runtime/board/box";
-import {
-  BOARD_HOOK_KINDS,
-  type BoardHookKind,
-  hookCodeWatchesProject,
-} from "@t3tools/client-runtime/board/hooks";
 import { linesBack, stepDeliveries } from "@t3tools/client-runtime/board/lines";
+import {
+  addTriggerOperations,
+  type BoardTriggerPreset,
+} from "@t3tools/client-runtime/board/triggers";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type Board,
   type BoardBox,
   BoardBoxId,
-  type BoardEditOperation,
-  type BoardHook,
   type BoardStep,
   BoardStepId,
   type BoardSubCanvasFile,
   BoardSubCanvasId,
 } from "@t3tools/contracts/board";
 import {
+  EMPTY_BOARD,
   exportSubCanvas,
   importSubCanvasOperations,
   readSubCanvasFile,
@@ -54,48 +53,29 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { randomUUID } from "../../lib/utils";
 import { threadContextDropTargetProps, useThreadContextDrop } from "../chat/threadContextDrag";
 import { Button } from "../ui/button";
-import {
-  Menu,
-  MenuGroup,
-  MenuGroupLabel,
-  MenuItem,
-  MenuItemDetail,
-  MenuItemLabel,
-  MenuPopup,
-  MenuSub,
-  MenuSubPopup,
-  MenuSubTrigger,
-  MenuTrigger,
-} from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
 import { BoardAddChatDialog } from "./BoardAddChatDialog";
+import { BoardAddMenu } from "./BoardAddMenu";
 import { BoardBoxNode } from "./BoardBoxNode";
-import { BoardHookDialog, type BoardHookDialogRequest } from "./BoardHookDialogs";
 import { BoardLineBeingDrawn, BoardLineNode } from "./BoardLines";
 import { BoardStepDialog, type BoardStepDialogRequest } from "./BoardStepDialog";
 import {
   BoardCheckNode,
-  BoardHookNode,
   BoardHumanApprovalNode,
   BoardStartNode,
+  BoardTriggerNode,
 } from "./BoardStepNode";
 import { selectBoardViewport, useBoardStore } from "./boardStore";
 import { BoardSubCanvasNode } from "./BoardSubCanvasNode";
+import { BoardTriggerDialog, type BoardTriggerDialogRequest } from "./BoardTriggerDialogs";
+import { useBoxDraftStore } from "./boxDraftStore";
 import { readShownBoard, useApplyBoard } from "./useBoard";
 import { useAddChatsToBoard } from "./useBoardChats";
 import { readBoardHomeProject, useOpenBoxDraft } from "./useBoxDraft";
 
 // Board units between a Sub-canvas and the copy "Use at another location" puts below it.
 const COPY_GAP = 70;
-
-/** Where something that is being added goes, and the Sub-canvas it becomes part of. */
-interface NewStepPlace {
-  readonly at: BoardPoint;
-  readonly subCanvasId: BoardSubCanvasId | null;
-  /** Operations to send ahead of the new step: a Sub-canvas growing to hold it. */
-  readonly before: ReadonlyArray<BoardEditOperation>;
-}
 
 // The dot grid repeats at this many Board units at 100% zoom.
 const GRID_UNITS = 24;
@@ -219,8 +199,8 @@ export function BoardCanvas(props: {
   const pan = useRef<{ readonly pointerId: number; x: number; y: number } | null>(null);
   const messages = useMessages();
   const [stepDialog, setStepDialog] = useState<BoardStepDialogRequest | null>(null);
-  const [hookDialog, setHookDialog] = useState<BoardHookDialogRequest | null>(null);
-  const [addingChat, setAddingChat] = useState<NewStepPlace | null>(null);
+  const [triggerDialog, setTriggerDialog] = useState<BoardTriggerDialogRequest | null>(null);
+  const [choosingChat, setChoosingChat] = useState(false);
   const setViewport = useBoardStore((state) => state.setViewport);
   const selectLine = useBoardStore((state) => state.selectLine);
   const apply = useApplyBoard(environmentId);
@@ -240,11 +220,20 @@ export function BoardCanvas(props: {
   /** The Board point in the middle of what the owner is looking at; new things are added there. */
   const viewCentre = (): BoardPoint =>
     screenToBoard(selectBoardViewport(environmentId)(useBoardStore.getState()), surfaceCentre());
+  /** The Sub-canvas a step added from the tools goes into, or null for none. */
+  const subCanvasInView = (): BoardSubCanvasId | null =>
+    subCanvasAt(readShownBoard(environmentId)?.subCanvases ?? [], viewCentre())?.id ?? null;
   const zoomBy = (factor: number | null) =>
     setViewport(environmentId, (viewport) =>
       // A reset is to the design's 100%, around what the owner is looking at, so he stays there.
       zoomViewport(viewport, surfaceCentre(), factor === null ? 1 : viewport.zoom * factor),
     );
+  /** The screen rectangle that is in view: the tools lie over the surface's top edge. */
+  const areaInView = (surface: Element): BoardArea => {
+    const { x, top, width, bottom } = surface.getBoundingClientRect();
+    const y = toolbarRef.current?.getBoundingClientRect().bottom ?? top;
+    return { x, y, width, height: bottom - y };
+  };
   /** Every area that is drawn on the Board. */
   const drawnAreas = (shown: Board): ReadonlyArray<BoardArea> => [
     ...shown.subCanvases,
@@ -254,6 +243,16 @@ export function BoardCanvas(props: {
     const shown = readShownBoard(environmentId);
     if (shown !== null)
       setViewport(environmentId, () => fitViewport(drawnAreas(shown), surfaceSize()));
+  };
+  // R24: the design's `addNode` centres the view on a new step that is not wholly in view.
+  const showNewStep = (kind: NewStepKind, at: BoardPoint) => {
+    const surface = surfaceRef.current;
+    if (surface === null) return;
+    const inView = areaInView(surface);
+    const view = { ...inView, x: 0, y: inView.y - surface.getBoundingClientRect().top };
+    setViewport(environmentId, (viewport) =>
+      viewportShowingNewStep(viewport, { ...at, ...stepSizeOfKind(kind) }, view, surfaceSize()),
+    );
   };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- React's wheel listener is passive, and the Board must stop the browser from zooming or scrolling the page under it
@@ -352,52 +351,35 @@ export function BoardCanvas(props: {
   const editStep = (id: BoardStepId) => {
     const step = readShownBoard(environmentId)?.steps.find((candidate) => candidate.id === id);
     if (step === undefined || step.kind === "start") return;
-    if (step.kind === "hook") setHookDialog({ mode: "edit", hook: step });
+    if (step.kind === "trigger") setTriggerDialog({ mode: "edit", trigger: step });
     else setStepDialog({ mode: "edit", step });
   };
-  /**
-   * Where a step added from the tools goes, as in the design: inside the given Sub-canvas, or
-   * the one in the middle of the view, at its first free place; otherwise the middle of the view.
-   */
-  const newStepPlace = (
-    kind: BoardStep["kind"] | "box",
-    inSubCanvas: BoardSubCanvasId | null,
-  ): NewStepPlace => {
-    const shown = readShownBoard(environmentId);
-    const size = stepSizeOfKind(kind);
-    const centre = viewCentre();
-    const steps = shown === null ? [] : boardSteps(shown);
-    const subCanvas =
-      shown === null
-        ? null
-        : inSubCanvas === null
-          ? subCanvasAt(shown.subCanvases, centre)
-          : (shown.subCanvases.find((candidate) => candidate.id === inSubCanvas) ?? null);
-    if (subCanvas === null) {
-      return {
-        at: freePosition(positionCentredOn(centre, size), steps),
-        subCanvasId: null,
-        before: [],
-      };
-    }
-    const place = freePlaceInSubCanvas(subCanvas, size, steps.map(stepArea));
-    return {
-      at: { x: place.x, y: place.y },
-      subCanvasId: subCanvas.id,
-      before: shown === null ? [] : growSubCanvasOperations(shown, subCanvas.id, place.height),
-    };
+  /** Moves the view to the place, so call it when the step is saved and not when it is asked for. */
+  const placeNewStep = (kind: NewStepKind, into: BoardSubCanvasId | null): NewStepPlace => {
+    const shown = readShownBoard(environmentId) ?? EMPTY_BOARD;
+    const place = newStepPlace(shown, kind, viewCentre(), into);
+    showNewStep(kind, place.at);
+    return place;
   };
-  // R18: a Box is written in T3 Code's new-chat view, and is added to the Board when it is sent.
+  // R18: a Box is written in T3 Code's new-chat view; `boxDraftOperations` places it when sent.
   const addBoxTo = (subCanvasId: BoardSubCanvasId | null) => {
-    // Where it goes is settled when it is saved: the Board can change while it is written.
-    const { at, subCanvasId: into } = newStepPlace("box", subCanvasId);
     void openBoxDraft(
-      { mode: "add", environmentId, id: BoardBoxId.make(randomUUID()), ...at, subCanvasId: into },
+      {
+        mode: "add",
+        environmentId,
+        id: BoardBoxId.make(randomUUID()),
+        ...boxPositionCentredOn(viewCentre()),
+        subCanvasId: subCanvasId ?? subCanvasInView(),
+      },
       null,
     );
   };
+  const addWrittenStep = (kind: "check" | "humanApproval") => {
+    const into = subCanvasInView();
+    setStepDialog({ mode: "add", kind, place: () => placeNewStep(kind, into) });
+  };
   const addStart = () => {
-    const place = newStepPlace("start", null);
+    const place = placeNewStep("start", subCanvasInView());
     void apply([
       ...place.before,
       {
@@ -411,44 +393,42 @@ export function BoardCanvas(props: {
       },
     ]);
   };
-  /**
-   * R39: adds a Hook of the kind picked in the list. What T3 Code has a form for opens in that
-   * form and is on the Board once it is saved; what a person writes is on the Board at once, and
-   * what to write is shown, as the design does.
-   */
-  const addHook = (kind: BoardHookKind) => {
-    const place = newStepPlace("hook", null);
-    const shown = readShownBoard(environmentId);
-    // R32: a Hook in a Sub-canvas opens on that Sub-canvas's project, as a new Box does.
-    const project =
-      (shown !== null && place.subCanvasId !== null
-        ? subCanvasProject(shown, place.subCanvasId)
-        : null) ??
-      readBoardHomeProject(environmentId)?.id ??
-      null;
-    if ("form" in kind) {
-      // Where it goes is settled when it is saved: the Board can change while it is set up.
-      setHookDialog({
-        mode: "add",
-        kind,
-        project,
-        openedAt: Date.now(),
-        place: () => newStepPlace("hook", null),
+  const addTrigger = async (preset: BoardTriggerPreset) => {
+    // R47: what a person copies for a custom Trigger names its id, so it is on the Board at once.
+    if (preset.type === "custom") {
+      const id = BoardStepId.make(randomUUID());
+      const applied = await apply(
+        addTriggerOperations(placeNewStep("trigger", subCanvasInView()), {
+          id,
+          name: messages(preset.title),
+          on: { type: "custom" },
+          location: null,
+          paused: false,
+        }),
+      );
+      // A failed request has already told the owner why.
+      if (applied === null) return;
+      if (applied.at(-1) === true) {
+        editStep(id);
+        return;
+      }
+      toastManager.add({
+        type: "error",
+        title: gt`The Trigger was not added`,
+        description: gt`Its sub-canvas was removed on another client. Try again.`,
       });
       return;
     }
-    const hook: BoardHook = {
-      kind: "hook",
-      id: BoardStepId.make(randomUUID()),
-      ...place.at,
-      subCanvasId: place.subCanvasId,
-      name: messages(kind.title),
-      trigger: { type: "command", code: kind.code },
-      location: hookCodeWatchesProject(kind.code) ? project : null,
-      paused: false,
-    };
-    void apply([...place.before, { type: "step.add", step: hook }]);
-    setHookDialog({ mode: "edit", hook });
+    const shown = readShownBoard(environmentId) ?? EMPTY_BOARD;
+    const into = subCanvasInView();
+    setTriggerDialog({
+      mode: "add",
+      preset,
+      // R32: it opens on its Sub-canvas's project, as a new Box does.
+      project: subCanvasProject(shown, into) ?? readBoardHomeProject(environmentId)?.id ?? null,
+      openedAt: Date.now(),
+      place: () => placeNewStep("trigger", into),
+    });
   };
   const addSubCanvas = () => {
     const centre = viewCentre();
@@ -571,101 +551,24 @@ export function BoardCanvas(props: {
                 </Button>
               }
             />
-            <Button size="sm" variant="ghost" onClick={addSubCanvas}>
-              <FrameIcon />
-              <T>Sub-canvas</T>
-            </Button>
-            <Menu>
-              <MenuTrigger render={<Button size="sm" variant="ghost" />}>
-                <PlusIcon />
-                <T>Add</T>
-              </MenuTrigger>
-              <MenuPopup align="start">
-                <MenuItem onClick={() => addBoxTo(null)}>
-                  <MenuItemLabel>
-                    <T>Box</T>
-                  </MenuItemLabel>
-                  <MenuItemDetail>
-                    <T>A new chat you set up and start here</T>
-                  </MenuItemDetail>
-                </MenuItem>
-                <MenuItem onClick={addStart}>
-                  <MenuItemLabel>
-                    <T>Start</T>
-                  </MenuItemLabel>
-                  <MenuItemDetail>
-                    <T>Starts the steps after it by hand</T>
-                  </MenuItemDetail>
-                </MenuItem>
-                <MenuSub>
-                  <MenuSubTrigger>
-                    <MenuItemLabel>
-                      <T>Hook</T>
-                    </MenuItemLabel>
-                    <MenuItemDetail>
-                      <T>Starts the steps after it by itself</T>
-                    </MenuItemDetail>
-                  </MenuSubTrigger>
-                  <MenuSubPopup>
-                    {BOARD_HOOK_KINDS.map((group) => (
-                      <MenuGroup key={group.title}>
-                        <MenuGroupLabel>{messages(group.title)}</MenuGroupLabel>
-                        {group.kinds.map((kind) => (
-                          <MenuItem key={kind.title} onClick={() => addHook(kind)}>
-                            <MenuItemLabel>{messages(kind.title)}</MenuItemLabel>
-                            <MenuItemDetail>{messages(kind.detail)}</MenuItemDetail>
-                          </MenuItem>
-                        ))}
-                      </MenuGroup>
-                    ))}
-                  </MenuSubPopup>
-                </MenuSub>
-                <MenuItem
-                  onClick={() =>
-                    setStepDialog({ mode: "add", kind: "check", ...newStepPlace("check", null) })
-                  }
-                >
-                  <MenuItemLabel>
-                    <T>Check</T>
-                  </MenuItemLabel>
-                  <MenuItemDetail>
-                    <T>An LLM call answers yes or no</T>
-                  </MenuItemDetail>
-                </MenuItem>
-                <MenuItem
-                  onClick={() =>
-                    setStepDialog({
-                      mode: "add",
-                      kind: "humanApproval",
-                      ...newStepPlace("humanApproval", null),
-                    })
-                  }
-                >
-                  <MenuItemLabel>
-                    <T>Human approval</T>
-                  </MenuItemLabel>
-                  <MenuItemDetail>
-                    <T>Waits until you approve</T>
-                  </MenuItemDetail>
-                </MenuItem>
-                <MenuItem onClick={() => setAddingChat(newStepPlace("box", null))}>
-                  <MenuItemLabel>
-                    <T>Chat</T>
-                  </MenuItemLabel>
-                  <MenuItemDetail>
-                    <T>A chat you already have, as a Box</T>
-                  </MenuItemDetail>
-                </MenuItem>
-                <MenuItem onClick={() => fileInputRef.current?.click()}>
-                  <MenuItemLabel>
-                    <T>Import sub-canvas</T>
-                  </MenuItemLabel>
-                  <MenuItemDetail>
-                    <T>Bring in an exported sub-canvas</T>
-                  </MenuItemDetail>
-                </MenuItem>
-              </MenuPopup>
-            </Menu>
+            <SharedTooltipTrigger
+              label={gt`Add a new sub-canvas`}
+              render={
+                <Button size="sm" variant="ghost" onClick={addSubCanvas}>
+                  <FrameIcon />
+                  <T>Sub-canvas</T>
+                </Button>
+              }
+            />
+            <BoardAddMenu
+              onAddBox={() => addBoxTo(null)}
+              onAddChat={() => setChoosingChat(true)}
+              onAddCheck={() => addWrittenStep("check")}
+              onAddHumanApproval={() => addWrittenStep("humanApproval")}
+              onAddStart={addStart}
+              onAddTrigger={(preset) => void addTrigger(preset)}
+              onImport={() => fileInputRef.current?.click()}
+            />
             <span aria-hidden className="mx-1 h-5 w-px bg-border" />
           </>
         ) : null}
@@ -677,6 +580,10 @@ export function BoardCanvas(props: {
           // As in the design, a Board with no view of its own yet on this client is shown whole.
           const viewed = useBoardStore.getState().viewports[environmentId] !== undefined;
           if (surface !== null && !viewed) fit();
+          // A Box is saved from a panel over another drawing of the Board, so this one shows it.
+          const addedBox =
+            surface === null ? null : useBoxDraftStore.getState().takeAdded(environmentId);
+          if (addedBox !== null) showNewStep("box", addedBox);
         }}
         aria-label={gt`Board. Arrow keys pan, plus and minus zoom, zero resets the zoom.`}
         className="absolute inset-0 cursor-grab touch-none overflow-clip outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:cursor-grabbing data-[thread-context-over]:ring-2 data-[thread-context-over]:ring-primary/60 data-[thread-context-over]:ring-inset"
@@ -692,13 +599,7 @@ export function BoardCanvas(props: {
           const item = event.target;
           if (item === event.currentTarget || !event.currentTarget.contains(item)) return;
           if (!item.matches(":focus-visible")) return;
-          const surface = event.currentTarget.getBoundingClientRect();
-          // The tools lie over the Board's top edge, so what is under them is not in view.
-          const top = toolbarRef.current?.getBoundingClientRect().bottom ?? surface.top;
-          const shift = panToShow(
-            { x: surface.x, y: top, width: surface.width, height: surface.bottom - top },
-            item.getBoundingClientRect(),
-          );
+          const shift = panToShow(areaInView(event.currentTarget), item.getBoundingClientRect());
           if (shift.x !== 0 || shift.y !== 0) {
             setViewport(environmentId, (viewport) => panViewport(viewport, shift.x, shift.y));
           }
@@ -799,8 +700,8 @@ export function BoardCanvas(props: {
               <BoardCheckNode key={step.id} step={step} {...shared} />
             ) : step.kind === "humanApproval" ? (
               <BoardHumanApprovalNode key={step.id} step={step} {...shared} />
-            ) : step.kind === "hook" ? (
-              <BoardHookNode key={step.id} step={step} {...shared} />
+            ) : step.kind === "trigger" ? (
+              <BoardTriggerNode key={step.id} step={step} {...shared} />
             ) : (
               <BoardStartNode key={step.id} step={step} {...shared} />
             );
@@ -820,28 +721,28 @@ export function BoardCanvas(props: {
           onClose={() => setStepDialog(null)}
         />
       )}
-      {hookDialog === null ? null : (
-        <BoardHookDialog
+      {triggerDialog === null ? null : (
+        <BoardTriggerDialog
           environmentId={environmentId}
-          // A dialog opened for another Hook starts from that Hook.
-          key={hookDialog.mode === "edit" ? hookDialog.hook.id : "add"}
-          request={hookDialog}
-          onClose={() => setHookDialog(null)}
+          key={triggerDialog.mode === "edit" ? triggerDialog.trigger.id : "add"}
+          request={triggerDialog}
+          onClose={() => setTriggerDialog(null)}
         />
       )}
-      {addingChat === null ? null : (
+      {choosingChat ? (
         <BoardAddChatDialog
           environmentId={environmentId}
           onBoard={
             new Set(board.boxes.flatMap((box) => box.threadId ?? box.startingThreadId ?? []))
           }
           onChoose={(threadId: ThreadId) => {
-            void apply(addingChat.before);
-            void addChats([threadId], addingChat.at, addingChat.subCanvasId);
+            const place = placeNewStep("box", subCanvasInView());
+            void apply(place.before);
+            void addChats([threadId], place.at, place.subCanvasId);
           }}
-          onClose={() => setAddingChat(null)}
+          onClose={() => setChoosingChat(false)}
         />
-      )}
+      ) : null}
     </div>
   );
 }

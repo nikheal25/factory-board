@@ -1,10 +1,11 @@
 import {
   arrowKeyStep,
+  lineIsForSubCanvas,
   moveStepOperations,
   stepArea,
   stepAt,
 } from "@t3tools/client-runtime/board/canvas";
-import { lineBetween, runCannotAsk } from "@t3tools/client-runtime/board/lines";
+import { lineBetween, runCannotAsk, stepName } from "@t3tools/client-runtime/board/lines";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -13,6 +14,7 @@ import {
   type BoardStep,
   type BoardStepId,
   type BoardSubCanvas,
+  type BoardTrigger,
 } from "@t3tools/contracts/board";
 import {
   beginsFlow,
@@ -20,7 +22,8 @@ import {
   boardStep,
   boxChatIsKept,
   isBoardBox,
-  isBoardHook,
+  isBoardTrigger,
+  namesTriggerValue,
   stepsRunReaches,
 } from "@t3tools/shared/board";
 import { useGT } from "gt-react";
@@ -99,17 +102,33 @@ export function useStepMove(
 }
 
 /**
- * Returns the function that removes a Check, a Human approval, a Start or a Hook, once the owner said yes
- * in T3 Code's own confirm box (../../confirmDialog.ts).
+ * Returns the function that removes a Check, a Human approval, a Start or a Trigger, once the
+ * owner said yes in T3 Code's own confirm box (../../confirmDialog.ts).
  */
 export function useRemoveStep(environmentId: EnvironmentId) {
   const gt = useGT();
   const apply = useApplyBoard(environmentId);
+  const question = (step: BoardStep) => {
+    const name = stepName(step);
+    switch (step.kind) {
+      case "check":
+        return name === "" ? gt`Remove this Check?` : gt`Remove the Check "${{ name }}"?`;
+      case "humanApproval":
+        return name === ""
+          ? gt`Remove this Human approval?`
+          : gt`Remove the Human approval "${{ name }}"?`;
+      case "start":
+        return gt`Remove this Start?`;
+      case "trigger":
+        return gt`Remove the Trigger "${{ name }}"?`;
+    }
+  };
   return async (id: BoardStepId) => {
+    const step = readShownBoard(environmentId)?.steps.find((candidate) => candidate.id === id);
     const api = readLocalApi();
-    if (!api) return;
+    if (step === undefined || !api) return;
     const confirmed = await settlePromise(() =>
-      api.dialogs.confirm(gt`Remove this step?`, { variant: "destructive" }),
+      api.dialogs.confirm(question(step), { variant: "destructive" }),
     );
     if (confirmed._tag === "Failure" || !confirmed.value) return;
     await apply([{ type: "step.remove", id }]);
@@ -139,8 +158,8 @@ export function useDrawLine(environmentId: EnvironmentId) {
     toastManager.add({
       type: "info",
       title: gt`No Line was drawn`,
-      description: isBoardHook(target)
-        ? gt`A Hook begins a flow, so no Line points to it.`
+      description: isBoardTrigger(target)
+        ? gt`A Trigger begins a flow, so no Line points to it.`
         : beginsFlow(target)
           ? gt`A Start begins a flow, so no Line points to it.`
           : gt`A Check has one Line for yes and one for no.`,
@@ -153,6 +172,7 @@ export function useDrawLine(environmentId: EnvironmentId) {
  * Spread `handlers` on the handle, which must also carry `BOARD_CONTROL_PROPS`.
  */
 export function useLineDrag(environmentId: EnvironmentId, from: BoardStepId, canEdit: boolean) {
+  const gt = useGT();
   const drawLine = useDrawLine(environmentId);
   return useBoardPointerDrag(environmentId, {
     begin: () => {
@@ -172,11 +192,17 @@ export function useLineDrag(environmentId: EnvironmentId, from: BoardStepId, can
     commit: (gesture) => {
       const board = readShownBoard(environmentId);
       if (board === null || gesture.kind !== "line") return;
-      const end = stepAt(board, {
-        x: gesture.start.x + gesture.dx,
-        y: gesture.start.y + gesture.dy,
-      });
-      if (end !== null) drawLine(from, end.id);
+      const dropped = { x: gesture.start.x + gesture.dx, y: gesture.start.y + gesture.dy };
+      const end = stepAt(board, dropped);
+      if (end !== null) {
+        drawLine(from, end.id);
+      } else if (lineIsForSubCanvas(board, from, dropped)) {
+        toastManager.add({
+          type: "info",
+          title: gt`No Line was drawn`,
+          description: gt`Drop it on a step of the sub-canvas.`,
+        });
+      }
     },
   });
 }
@@ -195,16 +221,17 @@ export function useRunBoard(environmentId: EnvironmentId) {
     const api = readLocalApi();
     if (board === null || !api) return;
     const reached = stepsRunReaches(board, target);
-    // A Start and a Hook do no work themselves: a run that reaches nothing else starts nothing.
-    if (!reached.some((step) => !beginsFlow(step))) {
+    // A Start and a Trigger do no work themselves.
+    if (reached.every(beginsFlow)) {
+      const from = target.type === "subCanvas.run" ? undefined : boardStep(board, target.id);
       toastManager.add({
         type: "info",
         title: gt`Nothing to start`,
         description:
           target.type === "subCanvas.run"
-            ? gt`Run starts the steps that no Line points to. This sub-canvas has none.`
-            : isBoardHook(boardStep(board, target.id))
-              ? gt`No Line leaves this Hook.`
+            ? gt`Add a Box that no Line points to.`
+            : isBoardTrigger(from)
+              ? gt`No Line leaves this Trigger.`
               : gt`No Line leaves this Start.`,
       });
       return;
@@ -215,11 +242,14 @@ export function useRunBoard(environmentId: EnvironmentId) {
       appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.settings
         .workflowsEnabled === true,
     );
+    // R41: nothing happened to start a run by hand, so it carries no event.
+    const namesEvent = reached.some((step) => isBoardBox(step) && namesTriggerValue(step.prompt));
     const confirmed = await settlePromise(() =>
       api.dialogs.confirm(
         [
           question,
           gt`This starts new chats.`,
+          ...(namesEvent ? [gt`No event is sent, so its values are empty.`] : []),
           ...(cannotAsk ? [gt`Human approval needs Workflows on, in Settings, Labs.`] : []),
         ].join("\n"),
       ),
@@ -244,8 +274,8 @@ export function useRunBoard(environmentId: EnvironmentId) {
           : gt`Run "${{ name: subCanvas.name.trim() }}"?`,
       ),
     runStart: (id: BoardStepId) => run({ type: "step.run", id }, gt`Run from this Start?`),
-    // R36: the run of a Hook by hand. It starts what the Hook starts, also while it is paused.
-    runHook: (id: BoardStepId) => run({ type: "step.run", id }, gt`Run from this Hook?`),
+    runTrigger: (trigger: Pick<BoardTrigger, "id" | "name">) =>
+      run({ type: "step.run", id: trigger.id }, gt`Run from "${{ name: trigger.name }}"?`),
     runBox: (id: BoardStepId) => run({ type: "step.run", id }, gt`Run this Box again?`),
   };
 }

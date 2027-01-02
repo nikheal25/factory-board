@@ -32,7 +32,7 @@ export function runCannotAsk(
 /**
  * The Line a drag from one step to another makes, as the design's `connect` does: the first Line
  * from a Check is its yes, the next its no. Null when the Board takes no such Line: the same
- * step, two steps already joined that way, a Start or a Hook as the end, or a Check that has
+ * step, two steps already joined that way, a Start or a Trigger as the end, or a Check that has
  * both Lines.
  */
 export function lineBetween(
@@ -212,5 +212,5 @@ export function stepName(step: BoardBox | BoardStep): string {
   }
   if (step.kind === "check") return step.question;
   if (step.kind === "humanApproval") return step.text;
-  return step.kind === "hook" ? step.name : "";
+  return step.kind === "trigger" ? step.name : "";
 }

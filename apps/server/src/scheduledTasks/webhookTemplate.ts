@@ -191,7 +191,7 @@ export function renderWebhookPrompt(
   request: WebhookRequest,
   frameId: string,
   raw = false,
-  // Factory Board (R41): a Box names the same values as `${hook.…}`. The first group is the expression.
+  // Factory Board (R41): a Box writes these as `${trigger.…}`. The first group is the expression.
   placeholder: RegExp = PLACEHOLDER,
 ): RenderedWebhookPrompt {
   const missing: string[] = [];
